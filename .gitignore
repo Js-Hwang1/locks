@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.so
+*.o
+results/
+models/
+hf_cache/
+*.sif
+*.ext3
+.env
+*.safetensors
+*.bin
+*.pt
+*.pth
+.DS_Store
