@@ -26,7 +26,7 @@ entry point serves both **GQA** models (Llama, Qwen, GLM) and **MLA** models
 |---|---|
 | `src/locks/` | the LOCKS method: r8i4 selector + sparse paged decode, optional DRAM value tier, and the MLA (DeepSeek latent-attention) path |
 | `src/kvcomp/` | evaluation harness -- dataset loaders, scorers, and prompt construction (engine-agnostic, byte-identical scoring across methods) |
-| `src/{quest,kvzip,shadowkv,rocketkv,magicpig,rkv,triattention,lazyeviction,tova,snapkv,pariskv,chunkkv,hardkv,lse}` | faithful baseline implementations |
+| `src/<baseline>/` | faithful baseline implementations: Quest, KVzip, ShadowKV, RocketKV, MagicPIG, R-KV, TriAttention, LazyEviction, TOVA, SnapKV, ParisKV, ChunkKV, HardKV, LSE |
 | `vllm/integration/` | vLLM runners (RULER, LongBench, reasoning, SWE-bench, InfiniteBench) + the LOCKS / baseline attention plugins |
 | `vllm/kernels/` | the CUDA / Triton hot-path kernels |
 | `benchmarks/` | benchmark entry point (`run.py`), method/model registry, reproduction notes (`REPRODUCE.md`) |
