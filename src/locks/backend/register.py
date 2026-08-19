@@ -95,6 +95,31 @@ _ANNOUNCED = False
 _ANNOUNCED_MLA = False
 
 
+def _neuter_dsa_indexer() -> None:
+    """No-op DeepSeek-V3.2's DSA lightning indexer (LOCKS ignores it). Its
+    ``forward`` normally ends in ``self.indexer_op(...)`` which writes the shared
+    topk buffer (that LOCKS never reads) and runs ``fp8_fp4_mqa_logits`` -- the
+    per-step allocation that OOMs at mns>1 and a large wasted-compute tax. We
+    replace ``Indexer.forward`` with a no-op; the caller discards its return."""
+    try:
+        from vllm.model_executor.models import deepseek_v2 as _dsv2
+    except Exception as exc:                                # pragma: no cover
+        print(f"[locks] DSA-indexer neuter SKIPPED ({exc})", flush=True)
+        return
+    Indexer = getattr(_dsv2, "Indexer", None)
+    if Indexer is None or getattr(Indexer.forward, "_locks_neutered", False):
+        return
+
+    def forward(self, *args, **kwargs):
+        return None
+
+    forward._locks_neutered = True
+    Indexer.forward = forward
+    print("[locks] DSA indexer NEUTERED (no-op forward; LOCKS does its own "
+          "selection) -- frees the per-step fp8_fp4_mqa_logits alloc + compute",
+          flush=True)
+
+
 def register(overrides: dict | None = None) -> None:
     """vLLM general-plugin entry point (runs in every engine process)."""
     global _APPLIED
@@ -112,6 +137,14 @@ def register(overrides: dict | None = None) -> None:
 
     cfg = LocksConfig.load(overrides)
     _runtime.set_config(cfg)
+
+    # DeepSeek-V3.2 (DSA): LOCKS does its OWN page selection and IGNORES the
+    # trained lightning indexer. Left running, the indexer executes every decode
+    # step (fp8_fp4_mqa_logits over the full context) -- pure wasted compute AND
+    # a ~520MB/step allocation that OOMs at mns>1 (measured h200x8, 2026-07-26).
+    # No-op its forward so LOCKS pays only for its own selection + attention.
+    # Harmless on V2/V3 (no Indexer class instances).
+    _neuter_dsa_indexer()
 
     from vllm.platforms import cuda
     # 0.24: get_attn_backend_cls is defined on CudaPlatformBase (CudaPlatform is
