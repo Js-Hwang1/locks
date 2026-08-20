@@ -117,7 +117,7 @@ def main() -> None:
     # quad/clse score modes: LocksConfig has no such fields and LocksConfig.load
     # REJECTS unknown keys, so this block made every infinitebench cell die at
     # config load with "unknown LocksConfig keys". The summary rank is now
-    # LOCKS_R8I4_RANK, read by selection/r8i4_state.py at import.)
+    # LOCKS_RKI4_RANK, read by selection/rki4_state.py at import.)
 
     # ∞Bench context truncation manner (read by prompting.truncate_ctx_ids).
     os.environ["KVCOMP_TRUNC_MODE"] = args.trunc_mode

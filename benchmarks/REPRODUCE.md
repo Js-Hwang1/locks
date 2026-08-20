@@ -60,7 +60,7 @@ sm_120 env-block families (auto-selected by method; see registry):
 | `locks-quad`    | **LOCKS flagship**: adaptive topp+kvunion coverage | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `quad`\*   |
 | `locks-lse-cov` | LOCKS coverage with exact-LSE page mass            | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `lse5`\*   |
 | `locksfast`     | LOCKS-Fast: fixed-budget deployable release (CLSE) | `--budget` (grid)      | locks (`locksfast`)    | `locks-fast` |
-| `locks-r8i4`   | LOCKS-Fast, packed rank-8 int4 CLSE                | `--budget` (grid)      | locks (`locksfast`)    | `locks-r8i4` |
+| `locks-rki4`   | LOCKS-Fast, packed rank-8 int4 CLSE                | `--budget` (grid)      | locks (`locksfast`)    | `locks-rki4` |
 | `locks-r4`      | LOCKS-Fast, pure rank-4 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r4` |
 | `locks-r2`      | LOCKS-Fast, pure rank-2 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r2` |
 | `lse`           | exact log-sum-exp oracle, nrm GQA combine          | `--budget` (grid)      | lse                    | `lse-nrm`  |
@@ -114,7 +114,7 @@ python benchmarks/run.py --method fullkv --bench math500 --gpu 0
 #   (match a coverage table's engine with --backend v0.)
 
 # ---- LOCKS-Fast (fixed budget; sweep --budget over {64,128,256,512,1024,2048}) ----
-python benchmarks/run.py --method locks-r8i4 --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
+python benchmarks/run.py --method locks-rki4 --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
 python benchmarks/run.py --method locks-r4    --bench ruler --length 16384 --subset all --budget 128 --fraction 0.1 --gpu 1
 python benchmarks/run.py --method locks-r2    --bench aime25 --budget 512 --gpu 1
 python benchmarks/run.py --method locksfast   --bench math500 --budget 256 --gpu 1
@@ -138,7 +138,7 @@ Sweep a full budget grid for one (method, bench) across GPUs, e.g.:
 
 ```bash
 i=0; for b in 64 128 256 512 1024 2048; do
-  python benchmarks/run.py --method locks-r8i4 --bench longbenchv1 \
+  python benchmarks/run.py --method locks-rki4 --bench longbenchv1 \
     --subset hotpotqa --budget $b --gpu $((i%8)) &   # one GPU per budget
   i=$((i+1)); done; wait
 ```
@@ -178,7 +178,7 @@ record subset, at `frac0.1` (>= 50 records) minimum.
   To enable: drop `stub=True` in `registry.py`, add the budget-env wiring
   (`budget_style` handling for an env-carried budget), and verify parity with
   `src/kvzip/smoke_scorer.py PARITY=1`.
-- **vattention**: `baselines/sparse-attention-hub/` (long-context'26 adaptive sampler).
+- **vattention**: `baselines/sparse-attention-hub/` (ICLR'26 adaptive sampler).
   Runs through the hub's HF `ModelAdapter` benchmark harness, not a vLLM plugin,
   so it needs its own `--bench` dispatch (or keep it out of `run.py` and drive it
   via `baselines/smoke_vattention.py`). Knob is `base_rate_sampling`

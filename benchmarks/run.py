@@ -12,7 +12,7 @@ contained.
 Examples
 --------
   # LOCKS-Fast rank ladder, LongBench-v1 hotpotqa @ 256 tokens/unit, GPU 0
-  python benchmarks/run.py --method locks-r8i4 --bench longbenchv1 \
+  python benchmarks/run.py --method locks-rki4 --bench longbenchv1 \
       --subset hotpotqa --budget 256 --gpu 0
 
   # LOCKS flagship (adaptive coverage), LongBench-v1 @ cr0.95, GPU 1
@@ -189,6 +189,12 @@ def build_runner_cmd(method: R.Method, bench: R.Bench, args, root: str) -> list[
         cmd += ["--cr", str(args.cr), "--table", "kvunion"]
     # "dense" and "klsh": budget encoded in flags / disabled -- nothing to add.
 
+    if getattr(args, "max_new_tokens", 0):
+        cmd += ["--max-new-tokens", str(args.max_new_tokens)]
+    if getattr(args, "avg_k", 0):
+        cmd += ["--avg-k", str(args.avg_k)]
+    if getattr(args, "block_size", 0):
+        cmd += ["--block-size", str(args.block_size)]
     # record slice: --sample-n (seeded exact-N) wins over --limit wins over --fraction
     if getattr(args, "sample_n", None) is not None:
         cmd += ["--sample-n", str(args.sample_n)]
@@ -335,6 +341,22 @@ def main() -> int:
     ap.add_argument("--sample-n", type=int, default=None,
                     help="deterministic seeded exact-N sample (wins over --limit; "
                          "InfiniteBench; reproducible + trackable via _sample_ids sidecar)")
+    ap.add_argument("--max-new-tokens", type=int, default=0,
+                    help="override the bench generation budget (appended AFTER "
+                         "the bench extra_args -> argparse last-wins; for models "
+                         "whose window is smaller than the bench default, e.g. "
+                         "EXAONE-32K vs aime26's 38912)")
+    ap.add_argument("--avg-k", type=int, default=0,
+                    help="override the bench avg@k (appended AFTER the bench "
+                         "extra_args -> argparse last-wins; user ruling "
+                         "2026-07-27: aime26 LOCKS grid runs avg@1 seed0, "
+                         "flagship FullKV anchors stay avg@4)")
+    ap.add_argument("--block-size", type=int, default=0,
+                    help="override the engine KV block_size = LOCKS page size "
+                         "(appended AFTER the bench extra_args -> argparse "
+                         "last-wins). rki4 supports page in {16,32,64}; 32/64 "
+                         "run the six-slab (non-AOS) lane -- do NOT combine with "
+                         "RKI4_MMA_AOS=1 (AOS records are p16-only).")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", default=None,
                     help="results tag (default: the method's canonical tag)")

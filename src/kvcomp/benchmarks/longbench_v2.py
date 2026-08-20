@@ -25,6 +25,7 @@ accuracy as ``"average"`` plus per-``difficulty`` and per-``length`` means.
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List
 
 from kvcomp.benchmarks.base import Record, subsample
@@ -121,7 +122,10 @@ def load(subset: str = "0shot", fraction: float = 1.0, seed: int = 0, **kwargs: 
         if cot:
             q_block = _strip_format_instr(row["question"])
             rec["question"] = f"{q_block}\n\n{_COT_STEP}"   # prompts/0shot_cot.txt
-            rec["max_new_tokens"] = 1024                     # official CoT budget
+            # official CoT budget is 1024, but a THINKING model (Qwen3, etc.)
+            # emits a long reasoning trace and gets truncated before stating
+            # the answer at 1024 -> score collapses to ~random. Allow an override.
+            rec["max_new_tokens"] = int(os.environ.get("LBV2_COT_STAGE1_TOKENS", "1024"))
             rec["cot"] = True
             rec["cot_q_block"] = q_block                     # for stage-2 extraction
         records.append(rec)

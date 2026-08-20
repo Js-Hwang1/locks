@@ -88,7 +88,28 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_max_num_seqs: int = 
                     help="engine KV block size (0 = engine default, 16; all "
                          "collected results + oracle evidence are page 16; "
                          "pass 32 explicitly for the page-32 ablation)")
+    # Sampling knobs (added for the DeepSeek-V3.2 SWE-bench runs). Some
+    # runners (run_reasoning_vllm.py) define their own protocol-specific
+    # --temperature/--top-p BEFORE calling add_common_args -- skip ours then
+    # (theirs wins; adding twice is an argparse hard error).
+    existing = {o for a in ap._actions for o in a.option_strings}
+    if "--temperature" not in existing:
+        ap.add_argument("--temperature", type=float, default=0.0,
+                        help="sampling temperature (0 = greedy; DeepSeek-V3.2 "
+                             "official = 1.0)")
+    if "--top-p" not in existing:
+        ap.add_argument("--top-p", type=float, default=1.0,
+                        help="nucleus top_p (DeepSeek-V3.2 official = 0.95)")
+    ap.add_argument("--cap", type=int, default=CAP,
+                    help="max_model_len upper bound (default CAP=40960; raise "
+                         "for reasoning models that need prompt+CoT+answer, "
+                         "e.g. 98304 for DeepSeek-V3.2)")
     ap.add_argument("--gpu-memory-utilization", type=float, default=0.85)
+    ap.add_argument("--tensor-parallel-size", type=int, default=1,
+                    help="tensor-parallel degree (default 1; DeepSeek V3/V3.2 "
+                         "fp8 need 8 for one 8xH200 node)")
+    ap.add_argument("--trust-remote-code", action="store_true",
+                    help="pass trust_remote_code=True to the engine (DeepSeek)")
     ap.add_argument("--enforce-eager", action="store_true",
                     help="force enforce_eager even with --backend v1")
     ap.add_argument("--record-slice", default="",
@@ -571,11 +592,11 @@ def configure_env(args: argparse.Namespace) -> Tuple[str, bool, int]:
         os.environ["KVCOMP_DYN_DISABLE"] = "1"
         os.environ["KVCOMP_QUEST_DISABLE"] = "1"
         os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-        # ONE score (r8i4, the packed rank-8 int-4 S4 hand-CUDA scorer); the
+        # ONE score (rki4, the packed rank-8 int-4 S4 hand-CUDA scorer); the
         # quad/clse/r8 variants and the --score flag were deleted 2026-07-22.
-        # r8i4 is CUDA-ONLY (no Triton reference), so use_cuda is forced.
-        assert not args.score or args.score == "r8i4", (
-            f"locks: --score {args.score!r} no longer exists; r8i4 is the only "
+        # rki4 is CUDA-ONLY (no Triton reference), so use_cuda is forced.
+        assert not args.score or args.score == "rki4", (
+            f"locks: --score {args.score!r} no longer exists; rki4 is the only "
             "score")
         cfg = {
             "variant": "fast", "quad_combine": "nrm",
@@ -848,7 +869,7 @@ def base_manifest(args: argparse.Namespace, *, benchmark: str, subset: str,
         # every locks-facing env var actually present, so the stamp survives
         # future flags nobody thought to enumerate here.
         man["locks_env"] = {k: v for k, v in sorted(os.environ.items())
-                            if k.startswith(("LOCKS_", "R8I4_"))
+                            if k.startswith(("LOCKS_", "RKI4_"))
                             and k != "LOCKS_CONFIG"}
         try:
             from locks.backend.attn import get_activation as _locks_act
@@ -1131,7 +1152,12 @@ def make_llm(args: argparse.Namespace, *, max_model_len: int, enforce_eager: boo
         enforce_eager=enforce_eager,
         max_num_seqs=max_num_seqs,
         enable_prefix_caching=enable_prefix_caching,
+        # multi-GPU for large models (DeepSeek V3/V3.2 need TP=8); default 1 keeps
+        # every existing single-GPU run byte-unchanged.
+        tensor_parallel_size=int(getattr(args, "tensor_parallel_size", 1) or 1),
     )
+    if getattr(args, "trust_remote_code", False):
+        kwargs["trust_remote_code"] = True
     if args.block_size:
         kwargs["block_size"] = args.block_size
     if getattr(args, "latency_sidecar", False):

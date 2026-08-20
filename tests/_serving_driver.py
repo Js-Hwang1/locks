@@ -83,7 +83,7 @@ def main() -> None:
             "sink_pages": args.sink, "window_pages": args.window,
             "use_cuda": bool(args.use_cuda)}
         # (score / quad_rank were dropped 2026-07-22 with the quad/clse/r8
-        # variants; r8i4 is the only score and LocksConfig.load REJECTS unknown
+        # variants; rki4 is the only score and LocksConfig.load REJECTS unknown
         # keys, so injecting them killed the cell before the engine started.)
         os.environ["LOCKS_CONFIG"] = json.dumps(locks_cfg)
 

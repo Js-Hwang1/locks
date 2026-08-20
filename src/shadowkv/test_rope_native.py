@@ -27,10 +27,10 @@ from shadowkv import rope as RP
 
 
 GLM = os.environ.get("KVCOMP_GLM_ID",
-                     "/lustre/nvwulf/scratch/jungshwang/locks/models/GLM-4-9B-Chat-1M")
+                     "/lustre/nvwulf/scratch/jungshwang/ICLR27/OPT/models/GLM-4-9B-Chat-1M")
 GLM_HF = "hf_cache/hub/models--THUDM--glm-4-9b-chat-1m"
 LLAMA = os.environ.get("KVCOMP_LLAMA_ID",
-                       "/lustre/nvwulf/scratch/jungshwang/locks/models/Llama-3.1-8B-Instruct")
+                       "/lustre/nvwulf/scratch/jungshwang/ICLR27/OPT/models/Llama-3.1-8B-Instruct")
 
 
 def _glm_cfg_dir():

@@ -11,7 +11,7 @@
 #   * We exclude the duplicate original/*.pth consolidated shards (Llama ships both).
 #   * Resumable: re-run to continue an interrupted download.
 set -u
-export HF_HOME="${HF_HOME:-/lustre/nvwulf/scratch/jungshwang/locks/hf_cache}"
+export HF_HOME="${HF_HOME:-/lustre/nvwulf/scratch/jungshwang/ICLR27/OPT/hf_cache}"
 export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-1}"   # faster; pip install hf_transfer
 mkdir -p "$HF_HOME"
 TOKARG=""; [ -n "${HF_TOKEN:-}" ] && TOKARG="--token $HF_TOKEN"

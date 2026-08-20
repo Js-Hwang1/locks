@@ -63,7 +63,8 @@ def main() -> None:
         (rc.REPO / "configs" / "models" / f"{args.model}.yaml").read_text())
     thinking = args.enable_thinking == "on"
     max_ctx = int(cfg["max_context_length"]) if cfg.get("max_context_length") else 31000
-    tok = AutoTokenizer.from_pretrained(args.hf_id)
+    tok = AutoTokenizer.from_pretrained(
+        args.hf_id, trust_remote_code=getattr(args, "trust_remote_code", False))
 
     records = swebench.load(args.dataset, fraction=args.fraction, seed=0)
     if args.limit:
@@ -79,18 +80,20 @@ def main() -> None:
         ctx_text, q_text = build_prompt_texts(
             tok, r["context"], r["question"], r.get("answer_prefix", ""), thinking)
         q_ids = tok.encode(q_text, add_special_tokens=False)
-        fit = min(max_ctx, rc.CAP - len(q_ids) - args.max_new_tokens - 8)
+        fit = min(max_ctx, args.cap - len(q_ids) - args.max_new_tokens - 8)
         raw = tok.encode(ctx_text, add_special_tokens=False)
         ctx_ids = truncate_ctx_ids(raw, fit)
         n_trunc += len(raw) > fit
         ids = ctx_ids + q_ids
         prompts.append(TokensPrompt(prompt_token_ids=ids))
-        params.append(rc.greedy_params(args.max_new_tokens))
+        params.append(rc.greedy_params(args.max_new_tokens,
+                                       temperature=args.temperature,
+                                       top_p=args.top_p))
         max_len = max(max_len, len(ids) + args.max_new_tokens + 8)
 
     llm, engine_kwargs = rc.make_llm(args, max_model_len=max_len,
                                      enforce_eager=enforce_eager,
-                                     max_num_seqs=max_num_seqs)
+                                     max_num_seqs=max_num_seqs, cap=args.cap)
     t0 = time.time()
     outs = llm.generate(prompts, params)
     wall = time.time() - t0

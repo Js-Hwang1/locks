@@ -2,7 +2,7 @@
 
 What this file pins (everything else is covered by the existing suite, which
 exercises the new defaults automatically -- the fused nrm+topb IS the default
-path of the r8i4 nrm gate, merge2 IS the default
+path of the rki4 nrm gate, merge2 IS the default
 merge of every decode gate, and gather_fused IS the default tier plan of every
 mem gate):
 
@@ -56,7 +56,7 @@ class _env:
                 os.environ[k] = v
 
 
-def _run_sel(case, mode="r8i4"):
+def _run_sel(case, mode="rki4"):
     """CUDA score (+combine) + topb through the public entries.  Zeros
     st.score first so the never-written stale tail region [n_sel_hi, MP) is
     identically 0 across runs (it is scratch, never consumed by decode; only
@@ -75,7 +75,7 @@ def test_fused_nrmtopb_bitwise_eq_unfused(require_gpu, locks_importable,
     separate CUDA nrm kernel's exact float sequence and the topb kernel's
     exact selection bytes."""
     kw = dict(n_kv=8, G=4, seed=3, combine="nrm")
-    case = kit.build_r8i4_case([61 * kit.PAGE + 5, 40 * kit.PAGE, 512], **kw)
+    case = kit.build_rki4_case([61 * kit.PAGE + 5, 40 * kit.PAGE, 512], **kw)
     kit.stage_a_build_derive(case)
 
     with _env(LOCKS_FUSE_NRMTOPB="0"):
@@ -91,11 +91,11 @@ def test_fused_nrmtopb_bitwise_eq_unfused(require_gpu, locks_importable,
     torch.cuda.synchronize()
 
     assert torch.equal(case.st.score, score_u), \
-        f"r8i4: fused nrm+topb score not bitwise-equal to unfused"
+        f"rki4: fused nrm+topb score not bitwise-equal to unfused"
     assert torch.equal(case.st.page_table, tab_u), \
-        f"r8i4: fused page_table not byte-equal"
+        f"rki4: fused page_table not byte-equal"
     assert torch.equal(case.st.page_cnt, cnt_u), \
-        f"r8i4: fused page_cnt not byte-equal"
+        f"rki4: fused page_cnt not byte-equal"
 
 
 def test_fused_nrmtopb_hmax_rest_state(require_gpu, locks_importable,
@@ -106,9 +106,9 @@ def test_fused_nrmtopb_hmax_rest_state(require_gpu, locks_importable,
     state; two steps with different q don't leak maxima into each other.
     LOCKS_HMAX_MIN_REQ=1 forces write_hm=1 so the atomicMax reduce + reset
     cycle is exercised (it is off by default, a measured net-negative)."""
-    from locks.selection.r8i4_score_cuda import _F2U_NEGINF
+    from locks.selection.rki4_score_cuda import _F2U_NEGINF
     seqs = [900 - 20 * i for i in range(4)]
-    case = kit.build_r8i4_case(seqs, n_kv=8, G=4, seed=5, combine="nrm")
+    case = kit.build_rki4_case(seqs, n_kv=8, G=4, seed=5, combine="nrm")
     kit.stage_a_build_derive(case)
     with _env(LOCKS_FUSE_NRMTOPB="1", LOCKS_HMAX_MIN_REQ="1"):
         _run_sel(case, "quad")
@@ -137,7 +137,7 @@ def test_fused_nrmtopb_graph_capture_matches_eager(require_gpu,
     """The fused score->nrmtopb pair captures into a CUDA graph and replays
     byte-identically (fixed shapes, no host sync, no alloc, hmax rest-state
     invariant across replays)."""
-    case = kit.build_r8i4_case([1024, 700], n_kv=8, G=4, seed=9, combine="nrm")
+    case = kit.build_rki4_case([1024, 700], n_kv=8, G=4, seed=9, combine="nrm")
     kit.stage_a_build_derive(case)
     st = case.st
     with _env(LOCKS_FUSE_NRMTOPB="1"):
@@ -176,9 +176,9 @@ def test_fused_nrmtopb_graph_capture_matches_eager(require_gpu,
 
 # (test_clse_kh4_bitwise_eq_kh2 and test_kh1_bitwise_eq_kh2 removed 2026-07-22,
 # suite retarget: BOTH pinned the KH slab width of the deleted quad/CLSE i8-w
-# kernel (`quad_score_cuda._I8W_KH`, env QI8W_KH).  The r8i4 scorer has no slab
+# kernel (`quad_score_cuda._I8W_KH`, env QI8W_KH).  The rki4 scorer has no slab
 # width -- its grid is (req, kv-head, zsplit) with ONE kv-head per CTA -- so
-# there is no r8i4 equivalent of the constant, QI8W_KH is read nowhere in
+# there is no rki4 equivalent of the constant, QI8W_KH is read nowhere in
 # src/locks, and after the retarget the KH=4-vs-KH=2 gate compared a path to
 # itself while the KH=1 gate raised AttributeError.  Same precedent as
 # test_cuda_merge2_matches_triton_merge above; recover the quad originals from

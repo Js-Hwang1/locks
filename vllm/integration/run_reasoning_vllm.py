@@ -64,15 +64,20 @@ def main() -> None:
 
     from transformers import AutoTokenizer
 
-    from kvcomp.benchmarks import reasoning
+    from kvcomp.benchmarks import livecodebench, reasoning
     from kvcomp.prompting import build_prompt_texts
+
+    def _mod(subset):
+        # lcb = LiveCodeBench (execution-scored); everything else = the
+        # answer-matched reasoning suite. Same load()/score() contract.
+        return livecodebench if subset == "lcb" else reasoning
 
     thinking = args.enable_thinking == "on"
     tok = AutoTokenizer.from_pretrained(args.hf_id)
 
     by_subset = []
     for s in subsets:
-        recs = reasoning.load(s, fraction=args.fraction, seed=0)
+        recs = _mod(s).load(s, fraction=args.fraction, seed=0)
         if args.limit:
             recs = recs[: args.limit]
         recs = rc.slice_records(recs, args.record_slice)
@@ -130,7 +135,7 @@ def main() -> None:
             for si, txt in enumerate(r["_samples"]):
                 rr = dict(r)
                 rr["predicted_answer"] = txt
-                reasoning.score([rr])  # annotates rr in place
+                _mod(s).score([rr])  # annotates rr in place
                 ks.append(1.0 if rr["correct"] else 0.0)
                 extracted_ct += int(rr.get("extracted_answer") not in (None, ""))
                 gen_toks.append(r["_gen_tokens"][si])
@@ -161,7 +166,7 @@ def main() -> None:
             enable_thinking=thinking, sampling=sampling, budget=args.budget,
             max_new_tokens=args.max_new_tokens or reasoning.DEFAULT_MAX_NEW_TOKENS[s],
             engine_kwargs={k: str(v) for k, v in engine_kwargs.items()},
-            **{"dataset_" + k: v for k, v in reasoning.dataset_info(s).items()})
+            **{"dataset_" + k: v for k, v in _mod(s).dataset_info(s).items()})
         rc.write_leaf(leaf, metrics, manifest, predictions=preds, latency=latency)
         print(f"DONE vllm/{args.tag}/reasoning/{s} {cr_dir} -> {metrics} | "
               f"{round(wall, 1)}s (shared engine)", flush=True)

@@ -53,7 +53,7 @@ from e2e import (ROOT, MODEL_DEFAULT, LADDER_DEFAULT, parse_ctx, arm_dir,  # noq
 # splitkv/combine kernels are not caught by "splitk". Unmatched -> "other",
 # and the per-ctx top-kernel table makes any misclassification visible.
 CLASSES = [
-    ("locks_score", ("r8i4", "locks_score", "score_")),
+    ("locks_score", ("rki4", "locks_score", "score_")),
     ("locks_select", ("sel_", "nrmtopb", "topb", "pmax", "tauc", "finish", "gpmax")),
     ("locks_sparse_decode", ("sparse_decode", "locks_decode", "sd_fused",
                              "merge_splits")),

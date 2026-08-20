@@ -12,6 +12,7 @@ from __future__ import annotations
 from kvcomp.benchmarks import (
     base,
     infinitebench,
+    livecodebench,
     longbench,
     longbench_v2,
     quality,

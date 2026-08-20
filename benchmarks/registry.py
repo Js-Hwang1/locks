@@ -24,7 +24,7 @@ NOT duplicate that; it captures the three things configure_env() does NOT own:
 TWO LOCKS DISPATCH PATHS (they are different plugins on different axes)
 ----------------------------------------------------------------------
   * locksfast (src/locks plugin, VLLM_PLUGINS=locks): FIXED per-(layer,kv-head)
-    TOKEN budget. Driven by `--budget B --score {clse,quad,r8,r8i4}` on the
+    TOKEN budget. Driven by `--budget B --score {clse,quad,r8,rki4}` on the
     shared grid {64,128,256,512,1024,2048}; backend v1; cr_dir = B{budget}.
     This is the apples-to-apples budget line and the deployable release.
   * locks / dynkv (dynkv plugin, VLLM_PLUGINS=dynkv): ADAPTIVE per-head COVERAGE.
@@ -128,6 +128,39 @@ MODELS: Dict[str, dict] = {
         "model_type": "qwen3",       # QK-norm: refuses the QFIRST_CO lane
         "note": "ungated + cached; runner default for reasoning (thinking ON)",
     },
+    "qwen3-32B": {
+        "hf_id": "Qwen/Qwen3-32B",
+        "model_type": "qwen3",       # QK-norm: refuses the QFIRST_CO lane
+        "note": "architecture-generality SCALE cell (4B -> 32B, same family/"
+                "protocol; 64q/8kv = G8, d128). ungated + cached (62G, 17 "
+                "shards). Reasoning thinking ON; single-GPU on b40x4 (97GB) "
+                "needs small --max-num-seqs (weights 62G + ~8.6GB KV/32K seq).",
+    },
+    "qwen3-30b-a3b": {
+        "hf_id": "Qwen/Qwen3-30B-A3B-Thinking-2507",
+        "model_type": "qwen3_moe",
+        "note": "architecture-generality MoE cell (same family/generation/"
+                "~params as qwen3-32B dense -> clean dense-vs-MoE ablation; "
+                "32q/4kv = G8, d128, 3B active). cached 57G.",
+    },
+    "ernie-21b-a3b": {
+        "hf_id": "baidu/ERNIE-4.5-21B-A3B-Thinking",
+        "model_type": "ernie4_5_moe",
+        "note": "architecture-generality cell: DIFFERENT-FAMILY MoE (Baidu; "
+                "20q/4kv = G5 -> exercises the generic g-tile lane; d128, "
+                "131K ctx, thinking). Replaces the Qwen pair per user pivot "
+                "2026-07-27 (breadth over same-family ablation).",
+    },
+    "r1-distill-32b": {
+        "hf_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
+        "model_type": "qwen2",
+        "note": "architecture-generality cell: DIFFERENT-FAMILY large dense "
+                "reasoner (DeepSeek R1 distillation on Qwen2 arch; 40q/8kv = "
+                "G5 -> generic g-tile lane; d128, 131K ctx). REPLACED "
+                "exaone-deep-32b (user 2026-07-27): its 32K window forced a "
+                "30720 generation cap vs the 38912 standard -- R1-Distill "
+                "runs the FULL standard protocol with zero deviations.",
+    },
     "glm-4-9b-1m": {
         "hf_id": "THUDM/glm-4-9b-chat-1m",
         "model_type": "chatglm",
@@ -195,8 +228,8 @@ COVERAGE_GRID = (0.90, 0.95)                     # dynkv adaptive-coverage point
 
 # verbatim from benchmarks/efficiency/e2e.py::arm_setup (the ctx<=64K cell)
 DEPLOYED_KERNEL_ENV: Dict[str, str] = {
-    "R8I4_MMA": "1",
-    "LOCKS_R8I4_RANK": "8",
+    "RKI4_MMA": "1",
+    "LOCKS_RKI4_RANK": "8",
     "LOCKS_TAIL_GRAPH": "1",
     "LOCKS_HMAX": "1",
     "LOCKS_SEL_V2": "1",
@@ -439,7 +472,7 @@ def bench_ctx_ceiling(bench: "Bench", length: Any = None) -> int:
 #                   v0 dynkv coverage). Always overridable via --backend.
 #   tag           : default results tag (matches the PUBLISHED results dir).
 #   env           : EXTRA exports NOT set by configure_env() (sweep-script only).
-#   flags         : extra runner flags (e.g. --score r8i4). --table kvunion for
+#   flags         : extra runner flags (e.g. --score rki4). --table kvunion for
 #                   coverage methods is added by run.py from budget_style.
 #   stub          : parent still porting the backend; listed for discoverability.
 # --------------------------------------------------------------------------- #
@@ -475,13 +508,13 @@ METHODS: Dict[str, Method] = {
     ),
 
     # ---- LOCKS-Fast: FIXED-budget deployable release (src/locks plugin) --------
-    # THE MAINLINE.  One score (r8i4), no --score flag, no lookahead: the
+    # THE MAINLINE.  One score (rki4), no --score flag, no lookahead: the
     # quad/clse/r8 variants and the lookahead path were deleted 2026-07-22.
     "locks": Method(
         "locks", "locks", family="locks", budget_style="tokens",
-        backend="v1", tag="locks-r8i4",
+        backend="v1", tag="locks-rki4",
         note="the shipped LOCKS plugin (src/locks): rank-8 int-4 page summary, "
-             "fixed --budget in tokens/unit (production 2048). tag locks-r8i4.",
+             "fixed --budget in tokens/unit (production 2048). tag locks-rki4.",
     ),
     "locks-quad": Method(
         "locks-quad", "locks", family="dynkv", budget_style="coverage",
@@ -508,7 +541,7 @@ METHODS: Dict[str, Method] = {
              "(lse_nrm_*.sh). tag lse-nrm.",
     ),
 
-    # ---- LOCKS: lse fork with ONLY the score swapped to clean-room r8i4 -------
+    # ---- LOCKS: lse fork with ONLY the score swapped to clean-room rki4 -------
     "quest": Method("quest", "quest", family="fa", budget_style="tokens",
                     backend="v1",
                     note="Quest page-max bound selection (src/quest)."),
@@ -678,6 +711,16 @@ INFINITEBENCH_TASKS = (
 )
 
 BENCHES: Dict[str, Bench] = {
+    "longbenchv2": Bench(
+        "longbenchv2", "vllm/integration/run_longbench_vllm.py", "llama3.1-8B",
+        leaf="longbench_v2", subsets=("0shot", "cot"), default_frac=1.0,
+        extra_args=("--dataset", "v2"),
+        note="LongBench-v2 MCQ, OFFICIAL THUDM protocol: MIDDLE truncation to "
+             "the model window (KVCOMP_TRUNC_MODE=middle, set by the runner), "
+             "0shot = direct 128-token answer; cot = two-stage (1024-token "
+             "reasoning + document-free 128-token extraction). Metric = "
+             "accuracy (+ per-difficulty/length splits from the scorer).",
+    ),
     "longbenchv1": Bench(
         "longbenchv1", "vllm/integration/run_longbench_vllm.py", "llama3.1-8B",
         leaf="longbench", subsets=LONGBENCH_V1_SUBSETS, default_frac=1.0,
@@ -729,10 +772,24 @@ BENCHES: Dict[str, Bench] = {
         leaf="reasoning", subsets=("aime26",), default_frac=1.0, pass_model=False,
         extra_args=("--subset", "aime26", "--max-new-tokens", "38912",
                     "--temperature", "0.6", "--top-p", "0.95", "--top-k", "20",
-                    "--avg-k", "1", "--block-size", "16", "--max-num-seqs", "16"),
+                    "--avg-k", "4", "--block-size", "16", "--max-num-seqs", "16"),
+        # avg@4 (user protocol ruling 2026-07-27): 30 problems x 4 samples.
         note="AIME 2026 (Feb 2026), post-dates Qwen3 training -> contamination "
              "clean. Same protocol as aime25 (thinking ON, avg@k, ~38912 tok); "
              "replaces aime25 as the reasoning-suite headline.",
+    ),
+    "lcb": Bench(
+        "lcb", "vllm/integration/run_reasoning_vllm.py", "qwen3-4B",
+        leaf="reasoning", subsets=("lcb",), default_frac=1.0, pass_model=False,
+        extra_args=("--subset", "lcb", "--max-new-tokens", "32768",
+                    "--temperature", "0.6", "--top-p", "0.95", "--top-k", "20",
+                    "--avg-k", "1", "--block-size", "16", "--max-num-seqs", "16"),
+        note="LiveCodeBench code_generation_lite (EXECUTION-scored; replaces "
+             "SWE-bench per user 2026-07-27 -- no docker/cloud/patch-apply). "
+             "Window via LCB_START/LCB_END (default >=2025-02-01, post-Qwen3; "
+             "tighten per model, e.g. DeepSeek-V3.2 arms). Short prompts, "
+             "long thinking+code generations -> probes DECODE-time selection "
+             "like AIME. Checker reimplemented, arm-consistent.",
     ),
 
     # ---- SCAFFOLD (2026-07-24, ours_doc/SWEBENCH_DESIGN.md; awaiting user go) --

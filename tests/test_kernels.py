@@ -2,7 +2,7 @@
 net for any change to the hand-CUDA Hopper kernels.
 
 Gates (THE RELIABLE INVARIANTS):
-  * CUDA r8i4 score       -> top-b SETS bit-identical to the Triton selector's
+  * CUDA rki4 score       -> top-b SETS bit-identical to the Triton selector's
                              selected top-b SETS identical -> the golden math).
   * (the quad/clse/r8 score gates were deleted 2026-07-22 with their modes)
                              page_table/page_cnt byte-equal (the CUDA scorer).
@@ -73,7 +73,7 @@ def _ids(shapes):
 @pytest.mark.parametrize("kw", [s[1] for s in SCORE_SHAPES], ids=_ids(SCORE_SHAPES))
 def test_cuda_score_topb_sets_match_triton(require_gpu, locks_importable,
                                            cuda_score, cuda_topb, kw):
-    """CUDA r8i4 score -> the selected top-b SETS are bit-identical to Triton's,
+    """CUDA rki4 score -> the selected top-b SETS are bit-identical to Triton's,
     and page_table / page_cnt are byte-equal.  (Raw scores differ by ~1e-4
     tensor-core noise; the SETS are the certified-selection contract.)"""
     case = kit.build_r8_case(**kw)
@@ -154,13 +154,13 @@ def test_cuda_score_is_deterministic(require_gpu, locks_importable, cuda_score):
         kit.reset_selection(case.st)
         kit.run_score_cuda(case)
         assert torch.equal(case.st.score, a), \
-            f"CUDA r8i4 score is nondeterministic (repeat {i})"
+            f"CUDA rki4 score is nondeterministic (repeat {i})"
         assert torch.equal(case.st.score_h, a_h), \
-            f"CUDA r8i4 per-head score_h is nondeterministic (repeat {i})"
+            f"CUDA rki4 per-head score_h is nondeterministic (repeat {i})"
         assert torch.equal(case.st.page_table, a_tab), \
-            f"CUDA r8i4 SELECTED PAGES are nondeterministic (repeat {i})"
+            f"CUDA rki4 SELECTED PAGES are nondeterministic (repeat {i})"
         assert torch.equal(case.st.page_cnt, a_cnt), \
-            f"CUDA r8i4 page_cnt is nondeterministic (repeat {i})"
+            f"CUDA rki4 page_cnt is nondeterministic (repeat {i})"
 
     # ...and a FRESH state object on the same inputs selects the same pages
     # (no dependence on buffer history / allocation address).
@@ -170,9 +170,9 @@ def test_cuda_score_is_deterministic(require_gpu, locks_importable, cuda_score):
     kit.run_score_cuda(case2)
     for r in range(case.n_req):
         assert torch.equal(case2.st.score[r, :, :nsh[r]], a[r, :, :nsh[r]]), \
-            "CUDA r8i4 score depends on the state object"
+            "CUDA rki4 score depends on the state object"
     assert torch.equal(case2.st.page_table, a_tab), \
-        "CUDA r8i4 selection depends on the state object"
+        "CUDA rki4 selection depends on the state object"
     assert torch.equal(case2.st.page_cnt, a_cnt), "page_cnt depends on state"
 
 
@@ -337,10 +337,10 @@ TAIL_SEQS = [
     ("short_row", [768, 8]),             # 8 < page -> clamps to page 0
 ]
 
-# r8i4 requantization band for the page score.  DERIVED (2026-07-22,
+# rki4 requantization band for the page score.  DERIVED (2026-07-22,
 # ours_doc/SUITE_NUMERIC_2026-07-22.md), NOT relaxed to make a red test green:
 #
-#   * r8i4 stores the rank-8 basis V as int4 with per-column step
+#   * rki4 stores the rank-8 basis V as int4 with per-column step
 #     s_V = absmax_d(V[:,r])/7, so round-to-nearest costs |dV| <= absmax(V)/14
 #     = 7.1% of the column scale.  The coefficients C are int8 (step
 #     absmax/127 -> 0.39%) and mu is int8, so the int4 BASIS dominates by 18x.
@@ -366,16 +366,16 @@ TAIL_SEQS = [
 #     r8 mode at commit fbd79d6 gives a worst spread of 3.85e-3, i.e. the int4
 #     basis widens it 5.0x -- which is where this gate's old 1e-2 came from
 #     (2.6x head-room over 3.85e-3).
-#   Band 5e-2 keeps EXACTLY that head-room ratio on the measured r8i4 maximum
+#   Band 5e-2 keeps EXACTLY that head-room ratio on the measured rki4 maximum
 #   (2.6x above 1.94e-2), and sits 6.2x below the smallest injected-defect
 #   signal.  Two-sided, unlike the old number.
-#   * For scale: the r8i4 estimator's own deviation from the EXACT fp32 page
+#   * For scale: the rki4 estimator's own deviation from the EXACT fp32 page
 #     LSE is 1.9e-1 to 3.2e-1 relative, so 5e-2 is ~20% of the method's own
 #     error.
 # The gate that actually catches a bad summary is the rotation-invariant
 # reconstruction-quality check below (RECON_REL_TOL), which separates natural
 # spread from the stale-page signal by 3 orders of magnitude.
-R8I4_SCORE_REQUANT_BAND = 5e-2
+RKI4_SCORE_REQUANT_BAND = 5e-2
 # bulk/tail vs refresh per-page reconstruction-error RATIO - 1.
 #   natural spread (4 shapes x 8 seeds x tail+bulk):        max 7.3e-4
 #   injected stale page / stale layer:                      1.38 / 1.47
@@ -392,7 +392,7 @@ def _recon_rel(st, K_layers, blocks):
     invariant to the eigenbasis sign/order/rotation ambiguity, so it separates
     "a legitimately different but equally good basis" (ratio ~ 1) from a stale,
     mis-indexed or mis-quantized summary (ratio far from 1)."""
-    from locks.selection.r8i4_state import RNK as _RNK
+    from locks.selection.rki4_state import RNK as _RNK
     out = []
     for lidx, K in enumerate(K_layers):
         v4 = st.pp_v4[lidx, blocks].to(torch.int16)      # (n,n_kv,RNK,d/2)
@@ -415,15 +415,15 @@ def _recon_rel(st, K_layers, blocks):
 
 
 def _tail_vs_force(mode, seq_lens, which="tail"):
-    """r8i4 build-lifecycle equivalence: the incremental path (tail / delta)
+    """rki4 build-lifecycle equivalence: the incremental path (tail / delta)
     must reproduce the from-scratch bulk rebuild bit for bit.  ``mode`` is kept
-    as a parameter so the surviving call sites read unchanged, but r8i4 is the
+    as a parameter so the surviving call sites read unchanged, but rki4 is the
     only score since 2026-07-22."""
     L = 3
-    case = kit.build_r8i4_case(seq_lens, seed=11)
-    from locks.selection import r8i4_build_bulk as bulk
-    from locks.selection import r8i4_build_refresh as refresh
-    from locks.selection import r8i4_build_tail as tail
+    case = kit.build_rki4_case(seq_lens, seed=11)
+    from locks.selection import rki4_build_bulk as bulk
+    from locks.selection import rki4_build_refresh as refresh
+    from locks.selection import rki4_build_tail as tail
     fields = ("pp_v4", "pp_vs", "pp_c8", "pp_cs", "pp_mu8", "pp_mus", "pp_tag")
     mk = lambda: kit.make_state(  # noqa: E731
         L=L, NB=case.K.shape[0], n_kv=8, G=4, d=kit.HEAD_DIM,
@@ -465,7 +465,7 @@ def _tail_vs_force(mode, seq_lens, which="tail"):
     #   quad:  M = V·diag(sig2)·Vᵀ      (the quadratic form)
     #   r8:    Rec = c·Vkᵀ              (the reconstructed centered K)
     # Compare those (dequantized), plus the alignment-free fields directly.
-    # r8i4 stores the basis as packed int4 with per-column scales, so the
+    # rki4 stores the basis as packed int4 with per-column scales, so the
     # rotation-invariant reconstruction C·Vt is awkward to form in a test.
     # The invariant that actually matters is the one the SCORE reads, and it is
     # gated directly below; here we compare only the ALIGNMENT-FREE fields,
@@ -514,7 +514,7 @@ def _tail_vs_force(mode, seq_lens, which="tail"):
     from locks.selection import derive_page_params
     derive_page_params(st_ref, case.sl, case.n_req)
     derive_page_params(st_tail, case.sl, case.n_req)
-    from locks.selection.r8i4_score_cuda import r8i4_score_state as _score
+    from locks.selection.rki4_score_cuda import rki4_score_state as _score
     nsh = st_ref.n_sel_hi[:case.n_req].to(torch.int64)
 
     def _pick(score_t):
@@ -535,25 +535,25 @@ def _tail_vs_force(mode, seq_lens, which="tail"):
             continue
         scale = s_ref.abs().max().clamp_min(1e-6)
         rel = ((s_ref - s_tail).abs().max() / scale).item()
-        # Band = the r8i4 int4 REQUANTIZATION spread of a rotated basis, derived
-        # at R8I4_SCORE_REQUANT_BAND above.  It is a backstop, not the gate:
+        # Band = the rki4 int4 REQUANTIZATION spread of a rotated basis, derived
+        # at RKI4_SCORE_REQUANT_BAND above.  It is a backstop, not the gate:
         # the sharp one is the reconstruction-quality check.
-        assert rel < R8I4_SCORE_REQUANT_BAND, \
+        assert rel < RKI4_SCORE_REQUANT_BAND, \
             f"layer {lidx}: {which}-vs-refresh score rel {rel:.2e}"
 
 
 @pytest.mark.parametrize("seqs", [s[1] for s in TAIL_SEQS], ids=_ids(TAIL_SEQS))
-def test_r8i4_build_tail_matches_refresh(require_gpu, locks_importable, seqs):
+def test_rki4_build_tail_matches_refresh(require_gpu, locks_importable, seqs):
     _tail_vs_force("r8", seqs)
 
 
 @pytest.mark.parametrize("seqs", [s[1] for s in TAIL_SEQS], ids=_ids(TAIL_SEQS))
-def test_r8i4_build_bulk_matches_refresh(require_gpu, locks_importable, seqs):
+def test_rki4_build_bulk_matches_refresh(require_gpu, locks_importable, seqs):
     _tail_vs_force("r8", seqs, which="bulk")
 
 
 @pytest.mark.parametrize("defect", ["stale_page", "stale_layer"])
-def test_r8i4_lifecycle_gates_reject_a_stale_summary(require_gpu,
+def test_rki4_lifecycle_gates_reject_a_stale_summary(require_gpu,
                                                      locks_importable, defect):
     """FALSIFIER for the two tolerances above: they must FIRE on the defect
     class they exist for -- a stored summary that no longer describes the live
@@ -565,9 +565,9 @@ def test_r8i4_lifecycle_gates_reject_a_stale_summary(require_gpu,
     Injects ONE stale page out of ~192, and separately a whole stale LAYER,
     into an otherwise correct bulk build."""
     L = 3
-    case = kit.build_r8i4_case([1024, 2048], seed=11)
-    from locks.selection import derive_page_params, r8i4_build_bulk
-    from locks.selection import r8i4_build_refresh as refresh
+    case = kit.build_rki4_case([1024, 2048], seed=11)
+    from locks.selection import derive_page_params, rki4_build_bulk
+    from locks.selection import rki4_build_refresh as refresh
     mk = lambda: kit.make_state(  # noqa: E731
         L=L, NB=case.K.shape[0], n_kv=8, G=4, d=kit.HEAD_DIM, page=kit.PAGE,
         r=kit.RANK, R=case.st.max_reqs, MP=case.st.max_pages)
@@ -579,7 +579,7 @@ def test_r8i4_lifecycle_gates_reject_a_stale_summary(require_gpu,
                 force=True)
     sl64 = case.sl[:case.n_req].to(torch.int64)
     max_fin = int((sl64 // kit.PAGE).max().item())
-    r8i4_build_bulk(st_bad, K_layers, case.bt, case.sl, case.n_req, max_fin,
+    rki4_build_bulk(st_bad, K_layers, case.bt, case.sl, case.n_req, max_fin,
                     chunk_pairs=97)
     pidx = torch.arange(max_fin, device=sl64.device)
     valid = pidx[None, :] < (sl64 // kit.PAGE)[:, None]
@@ -603,7 +603,7 @@ def test_r8i4_lifecycle_gates_reject_a_stale_summary(require_gpu,
 
     derive_page_params(st_ref, case.sl, case.n_req)
     derive_page_params(st_bad, case.sl, case.n_req)
-    from locks.selection.r8i4_score_cuda import r8i4_score_state as _score
+    from locks.selection.rki4_score_cuda import rki4_score_state as _score
     nsh = st_ref.n_sel_hi[:case.n_req].to(torch.int64)
     worst = 0.0
     for lidx in range(L):
@@ -618,9 +618,9 @@ def test_r8i4_lifecycle_gates_reject_a_stale_summary(require_gpu,
             worst = max(worst, float((a[req, :, :h]
                                       - st_bad.score[req, :, :h])
                                      .abs().max() / sc))
-    assert worst > R8I4_SCORE_REQUANT_BAND, (
+    assert worst > RKI4_SCORE_REQUANT_BAND, (
         f"{defect}: score band is BLIND -- rel {worst:.2e} <= band "
-        f"{R8I4_SCORE_REQUANT_BAND:.0e}")
+        f"{RKI4_SCORE_REQUANT_BAND:.0e}")
 
 
 # --------------------------------------------------------------------------- #
@@ -632,12 +632,12 @@ def test_r8i4_lifecycle_gates_reject_a_stale_summary(require_gpu,
 # shuffles / drain steps / same-content block reuse cost zero rebuilds, and
 # content changes (slot reuse) are caught at the original tag-trust level.
 def _delta_case(mode):
-    """r8i4 tag-scan delta lifecycle.  ``mode`` kept as a parameter so the
-    surviving call sites read unchanged; r8i4 is the only score."""
+    """rki4 tag-scan delta lifecycle.  ``mode`` kept as a parameter so the
+    surviving call sites read unchanged; rki4 is the only score."""
     L = 3
-    case = kit.build_r8i4_case([512, 704], seed=13)
-    from locks.selection import r8i4_build_bulk as bulk
-    from locks.selection import r8i4_build_delta as delta
+    case = kit.build_rki4_case([512, 704], seed=13)
+    from locks.selection import rki4_build_bulk as bulk
+    from locks.selection import rki4_build_delta as delta
     mk = lambda: kit.make_state(  # noqa: E731
         L=L, NB=case.K.shape[0], n_kv=8, G=4, d=kit.HEAD_DIM,
         page=kit.PAGE, r=kit.RANK, R=case.st.max_reqs, MP=case.st.max_pages)

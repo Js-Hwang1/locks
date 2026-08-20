@@ -3,11 +3,11 @@
 ONE clean home for the reference implementations and case builders the LOCKS
 build agents left scattered across ``scratch_r8b`` / ``scratch_r8c``:
 
-  * :func:`build_r8_case`     synthetic paged K + query + block table + R8i4State,
+  * :func:`build_r8_case`     synthetic paged K + query + block table + Rki4State,
                               the Stage-A input the selection kernels consume
                               (from ``scratch_r8b/validate_selection.py``).
   * :func:`torch_topb_sets`   torch reference for the static top-b selection.
-  * :func:`table_sets`        the selected page sets read back from R8i4State.
+  * :func:`table_sets`        the selected page sets read back from Rki4State.
   * :func:`build_decode_case` synthetic paged KV cache + selection, the Stage-B
                               input (from ``scratch_r8c/test_decode_kernel.py``).
   * :func:`dense_ref`         fp32 dense-attention reference (all / restricted).
@@ -40,14 +40,14 @@ DecodeCase = namedtuple("DecodeCase",
 
 
 # --------------------------------------------------------------------------- #
-# Stage-A: R8i4State construction + synthetic case                            #
+# Stage-A: Rki4State construction + synthetic case                            #
 # --------------------------------------------------------------------------- #
 def make_state(*, L, NB, n_kv, G, d, page, r, R, MP, budget=0.1,
                sink_pages=1, window_pages=1, combine="nrm"):
-    """The ONE Stage-A state: R8i4State (the quad/clse/r8 states were deleted
+    """The ONE Stage-A state: Rki4State (the quad/clse/r8 states were deleted
     2026-07-22 with their score modes)."""
-    from locks.selection import R8i4State
-    return R8i4State(DEV, num_layers=L, num_blocks=NB, n_kv=n_kv, G=G,
+    from locks.selection import Rki4State
+    return Rki4State(DEV, num_layers=L, num_blocks=NB, n_kv=n_kv, G=G,
                      head_dim=d, page=page, max_reqs=R, max_pages=MP, rank=r,
                      budget=budget, sink_pages=sink_pages,
                      window_pages=window_pages, combine=combine)
@@ -57,9 +57,9 @@ def build_r8_case(seq_lens, *, n_kv=8, G=4, d=HEAD_DIM, page=PAGE, r=RANK,
                   seed=0, k_scale=1.0, budget=0.1, sink_pages=1,
                   window_pages=1, max_reqs=None, combine="nrm", layer=0):
     """Random paged K + one decode query per request + a non-identity block
-    table, plus a freshly-built R8i4State.  The Stage-A input the selection
-    kernels consume.  (Name kept for the surviving tests; it builds the r8i4
-    state now that r8i4 is the only score.)"""
+    table, plus a freshly-built Rki4State.  The Stage-A input the selection
+    kernels consume.  (Name kept for the surviving tests; it builds the rki4
+    state now that rki4 is the only score.)"""
     torch.manual_seed(seed)
     n_req = len(seq_lens)
     npg = [(s + page - 1) // page for s in seq_lens]
@@ -85,7 +85,7 @@ def build_r8_case(seq_lens, *, n_kv=8, G=4, d=HEAD_DIM, page=PAGE, r=RANK,
     return R8Case(st, K, q, bt, sl, n_req, scale, layer)
 
 
-build_r8i4_case = build_r8_case          # preferred name
+build_rki4_case = build_r8_case          # preferred name
 
 
 def torch_topb_sets(st, score, seq_lens, n_req):
@@ -111,7 +111,7 @@ def torch_topb_sets(st, score, seq_lens, n_req):
 
 
 def table_sets(st, n_req):
-    """Read the selected page sets back from R8i4State (page_table / page_cnt)."""
+    """Read the selected page sets back from Rki4State (page_table / page_cnt)."""
     sets = {}
     for req in range(n_req):
         for kv in range(st.n_kv):
@@ -139,9 +139,9 @@ def score_reldelta(st, ref, n_req):
 # --------------------------------------------------------------------------- #
 
 def stage_a_build_derive(case: R8Case):
-    """Build the r8i4 summaries for the case layer, then derive per-step params."""
-    from locks.selection import derive_page_params, r8i4_build_refresh
-    r8i4_build_refresh(case.st, case.layer, case.K, case.bt, case.sl,
+    """Build the rki4 summaries for the case layer, then derive per-step params."""
+    from locks.selection import derive_page_params, rki4_build_refresh
+    rki4_build_refresh(case.st, case.layer, case.K, case.bt, case.sl,
                        case.n_req)
     derive_page_params(case.st, case.sl, case.n_req)
 
@@ -151,8 +151,8 @@ def gqa_combine_torch(st, n_req: int):
 
     The hand-CUDA scorer fills ``st.score_h`` (R, n_kv, G, MP) and then the
     FUSED consumer (``select_cuda.nrmtopb_select_kernel``, launched from
-    ``r8i4_score_cuda.r8i4_select_only``) reduces it into ``st.score``.  The
-    torch twin ``r8i4_score_torch`` only fills ``score_h``, so a reference
+    ``rki4_score_cuda.rki4_select_only``) reduces it into ``st.score``.  The
+    torch twin ``rki4_score_torch`` only fills ``score_h``, so a reference
     driver that stops there leaves ``st.score`` untouched and every downstream
     gate compares apples to oranges.  This is the missing half.
 
@@ -168,7 +168,7 @@ def gqa_combine_torch(st, n_req: int):
     The kernel uses ``__expf`` (fast-math exp, ~1e-7 relative), so the two
     agree to fp32 noise, not bitwise.
 
-    "max" mirrors ``r8i4_select_only``'s ``torch.amax(score_h, dim=2,
+    "max" mirrors ``rki4_select_only``'s ``torch.amax(score_h, dim=2,
     out=score)`` (whole MP, not just the scored region)."""
     if getattr(st, "combine", "nrm") == "max":
         torch.amax(st.score_h, dim=2, out=st.score)
@@ -184,12 +184,12 @@ def gqa_combine_torch(st, n_req: int):
 
 
 def run_score_torch(case: R8Case):
-    """fp32 torch reference for the r8i4 score (locks.selection.r8i4_score_torch)
+    """fp32 torch reference for the rki4 score (locks.selection.rki4_score_torch)
     PLUS the GQA combine, so it produces the same ``st.score`` semantics as
-    ``run_score_cuda``.  r8i4 is CUDA-only on the hot path -- there is NO Triton
+    ``run_score_cuda``.  rki4 is CUDA-only on the hot path -- there is NO Triton
     score twin -- so the CUDA-vs-reference gates compare against this."""
-    from locks.selection.r8i4_score_torch import r8i4_score_torch
-    r8i4_score_torch(case.st, case.layer, case.q, case.bt, case.sl,
+    from locks.selection.rki4_score_torch import rki4_score_torch
+    rki4_score_torch(case.st, case.layer, case.q, case.bt, case.sl,
                      case.n_req, case.scale)
     # TEMP-ABLATION
 
@@ -200,9 +200,9 @@ run_score_triton = run_score_torch
 
 
 def run_score_cuda(case: R8Case):
-    """The hand-CUDA r8i4 scorer (score + fused nrm/topb consumer)."""
-    from locks.selection.r8i4_score_cuda import r8i4_score_state
-    r8i4_score_state(case.st, case.layer, case.q, case.bt, case.sl,
+    """The hand-CUDA rki4 scorer (score + fused nrm/topb consumer)."""
+    from locks.selection.rki4_score_cuda import rki4_score_state
+    rki4_score_state(case.st, case.layer, case.q, case.bt, case.sl,
                      case.n_req, case.scale)
 
 

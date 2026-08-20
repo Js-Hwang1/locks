@@ -188,7 +188,7 @@ def arm_setup(arm: str, ctx: int, rank: int, tp: int, tag: str, gpu: str = "",
         cfg = f"/tmp/locks_cfg/{tag}_{arm}_b{budget_tokens}_{ctx}.json"
         os.makedirs("/tmp/locks_cfg", exist_ok=True)
         # locks-mem (user ruling 2026-07-18: the GH200 flagship arm) = the SAME
-        # deployed Stage-A (r8i4 score, 2048-token budget, rank knob, and the
+        # deployed Stage-A (rki4 score, 2048-token budget, rank knob, and the
         # kernel-set env below -- score/select are shared with fast by design)
         # with variant mem-kv: full K+V host-side, r8_screen mandatory
         # (config.py:202 -- K is not resident to scan). VRAM peak lands in
@@ -248,10 +248,10 @@ def arm_setup(arm: str, ctx: int, rank: int, tp: int, tag: str, gpu: str = "",
         with open(cfg, "w") as f:
             json.dump(body, f)
         env = {"VLLM_PLUGINS": "locks", "LOCKS_CONFIG": cfg,
-               "R8I4_MMA": "1", "LOCKS_R8I4_RANK": str(rank)}
+               "RKI4_MMA": "1", "LOCKS_RKI4_RANK": str(rank)}
         # TAIL_GRAPH (landed 2026-07-19 evening, BOTH locks arms): CUDA-graph
         # the bs=1 page-crossing tail refresh -- two captured graphs around
-        # the cusolver eigh (selection/r8i4_tailgraph.py), same ATen kernels
+        # the cusolver eigh (selection/rki4_tailgraph.py), same ATen kernels
         # replayed.  graphprof (nsys_gt_qf4 -> nsys_gt_tg): the eager chain
         # cost 3.6-4.0 ms inter-graph wall every 16th step (176 launches,
         # 2.7-3.1 ms GPU-idle); with the graph the crossing outliers vanish
@@ -266,7 +266,7 @@ def arm_setup(arm: str, ctx: int, rank: int, tp: int, tag: str, gpu: str = "",
         # at 16K); gate builder changes at a dump step PAST a crossing.
         env["LOCKS_TAIL_GRAPH"] = "1"
         # CO+PDL (landed 2026-07-21): decode QKV projection = deterministic
-        # q-GEMV -> [kv-GEMV || r8i4 score] co-kernel (one launch, score CTAs
+        # q-GEMV -> [kv-GEMV || rki4 score] co-kernel (one launch, score CTAs
         # low blockIdx), PDL-chained (gemv triggers per-CTA, coqkv gdc-syncs;
         # coqkv fires NO trigger so select keeps implicit-retire semantics).
         # Replaces nvjet-QKV + triton rope + standalone score in the decode
@@ -285,9 +285,9 @@ def arm_setup(arm: str, ctx: int, rank: int, tp: int, tag: str, gpu: str = "",
         # (dense unmoved <= 0.011; run-vs-rerun spread <= 0.012; the
         # regression GROWS with ctx) -- and F3 >= 512K HARD-FAILS boot: the
         # CO wire rides the NOROPE machinery (_NOROPE = NOROPE||QFIRST_CO,
-        # r8i4_score_cuda.py:4039) while the >= 512K R8I4_MMA_AOS score
+        # rki4_score_cuda.py:4039) while the >= 512K RKI4_MMA_AOS score
         # entries stage q un-roped, tripping the AssertionError at
-        # r8i4_score_cuda.py:4293 (correct guard against silent mis-scoring
+        # rki4_score_cuda.py:4293 (correct guard against silent mis-scoring
         # -- kept; an AOS NOROPE wire is the alternative fix, not taken).
         # Gate matches the HMAX/SEL_V2 sibling pins.  Post-gate VERIFIED
         # (results/e2e/ladder0721fix, clean 3/3 per cell, sentinels: CO
@@ -502,8 +502,8 @@ def arm_setup(arm: str, ctx: int, rank: int, tp: int, tag: str, gpu: str = "",
             env["LOCKS_MEM_K8D"] = "1"
         if ctx >= 512 * 1024:   # landed long-context kernel set, exactly as deployed
             # FOLDR landed 2026-07-18: pair -2.46/-2.48% @512K/1M, PTAB bitwise
-            env |= {"R8I4_MMA_AOS": "1", "R8I4_MMA_PFR": "1",
-                    "R8I4_MMA_FLAT": "1", "LOCKS_FLAT": "1",
+            env |= {"RKI4_MMA_AOS": "1", "RKI4_MMA_PFR": "1",
+                    "RKI4_MMA_FLAT": "1", "LOCKS_FLAT": "1",
                     "LOCKS_PMAX_FOLD": "1", "LOCKS_PMAX_FOLDR": "1"}
         if tp == 1 and ctx >= 1024 * 1024:  # FINFIX: ladder-green at 1M only (doc 27e)
             env["LOCKS_SEL_FINFIX"] = "1"

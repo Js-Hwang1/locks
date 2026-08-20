@@ -170,21 +170,21 @@ def register() -> None:
     # V8/c_t are the top-8 principal axes/coords of the block's centered keys.
     r8_rank = int(os.environ.get("KVCOMP_DYN_R8", "0"))   # 0 = exact; k>0 = rank-k
     r8_int8 = os.environ.get("KVCOMP_DYN_R8_INT8") == "1"  # int8-quantize the summary
-    # r8i4 (paper method): int4-BASIS fake-quant of the rank-k summary.
+    # rki4 (paper method): int4-BASIS fake-quant of the rank-k summary.
     # Vk per-COLUMN int4 (scale absmax/7, round, clamp -8..7), C int8 per-token
     # (absmax/127), mu int8 per-page (absmax/127); all scales bf16-rounded
-    # before dequant. Matches src/locks/selection/r8i4_build._r8i4_write /
+    # before dequant. Matches src/locks/selection/rki4_build._rki4_write /
     # LOCKS-test2 build_summary op-for-op (dequantized here for the accuracy
     # gate; the packed kernel lives in src/locks). Takes precedence over
     # KVCOMP_DYN_R8_INT8 when both are set; default OFF (byte-identical).
     r8_int4v = os.environ.get("KVCOMP_DYN_R8_INT4V") == "1"
-    # svfold (TENSOR-ELIGIBLE r8i4): identical rank-8 method, quantization
+    # svfold (TENSOR-ELIGIBLE rki4): identical rank-8 method, quantization
     # ORDER changed. Fold the per-COLUMN int4 basis scale vsc[r] INTO the
     # coordinates c (Cf = c * vsc), requantize Cf int8 per-token, and DROP the
     # stored vsc; the basis Vk becomes PURE int4 codes. Score reconstruction
     # becomes csc[t] * (sum_r Cf_int[t,r] * (Vk_codes[:,r].q)) = one per-token
     # outer scale x an integer dot (tensor-core-eligible), mathematically the
-    # same as r8i4's c[t,r]*(vsc[r]*Vk_codes[:,r].q). Mirrors the validated
+    # same as rki4's c[t,r]*(vsc[r]*Vk_codes[:,r].q). Mirrors the validated
     # scratch_gqa/svv_ablation.py svfold arm. Requires the rank-k path
     # (KVCOMP_DYN_R8>0); takes precedence over KVCOMP_DYN_R8_INT4V.
     r8_svfold = os.environ.get("KVCOMP_DYN_R8_SVFOLD") == "1"
@@ -300,7 +300,7 @@ def register() -> None:
                         c = (cf / cs).round().clamp(-127, 127) * cs.to(torch.bfloat16).float()
                         ms = (mu.abs().amax(-1, keepdim=True) / 127.0).clamp_min(1e-8)
                         mu = (mu / ms).round().clamp(-127, 127) * ms.to(torch.bfloat16).float()
-                    elif r8_int4v:          # r8i4: int4 basis + int8 C/mu, bf16 scales
+                    elif r8_int4v:          # rki4: int4 basis + int8 C/mu, bf16 scales
                         vs = (Vk.abs().amax(2, keepdim=True) / 7.0).clamp_min(1e-8)
                         Vk = (Vk / vs).round().clamp(-8, 7) * vs.to(torch.bfloat16).float()
                         cs = (c.abs().amax(-1, keepdim=True) / 127.0).clamp_min(1e-8)

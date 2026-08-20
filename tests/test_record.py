@@ -23,12 +23,12 @@ pytestmark = pytest.mark.kernels
 PAGE, D = 16, 128
 
 
-def test_r8i4_record_bytes_pricing(locks_importable):
-    """BUG 1: the r8i4 summary was priced with quad's 384 B/block-head while
-    R8i4State allocates 834 B at d=128/page16 (2.2x under-reserved -> boot
+def test_rki4_record_bytes_pricing(locks_importable):
+    """BUG 1: the rki4 summary was priced with quad's 384 B/block-head while
+    Rki4State allocates 834 B at d=128/page16 (2.2x under-reserved -> boot
     OOM). record_bytes is the single source of truth for the memplan; assert
     the exact numbers and the page-tiling padding."""
-    from locks.selection.r8i4_state import record_bytes, record_bytes_padded
+    from locks.selection.rki4_state import record_bytes, record_bytes_padded
     assert record_bytes(128, 16) == 834          # 5d + 10*page + 18 + 2*tagw
     assert record_bytes(256, 16) == 1474
     assert record_bytes(128, 32) == 994
@@ -42,30 +42,30 @@ def test_r8i4_record_bytes_pricing(locks_importable):
         assert rbp >= record_bytes(128, page)
 
 
-def test_r8i4_geometry_validation_no_swallow(locks_importable):
+def test_rki4_geometry_validation_no_swallow(locks_importable):
     """BUG 2: unsupported geometry must RAISE (the builder now validates before
     its alloc try/except; an unsupported model must NOT silently run FullKV
-    tagged r8i4). validate_geometry is torch-free."""
-    from locks.selection.r8i4_state import R8i4State
-    R8i4State.validate_geometry(head_dim=128, G=4, page=16)      # supported
+    tagged rki4). validate_geometry is torch-free."""
+    from locks.selection.rki4_state import Rki4State
+    Rki4State.validate_geometry(head_dim=128, G=4, page=16)      # supported
     for kw in (dict(head_dim=96), dict(page=8), dict(G=17), dict(rank=4)):
         args = dict(head_dim=128, G=4, page=16)
         args.update(kw)
         with pytest.raises(AssertionError):
-            R8i4State.validate_geometry(**args)
+            Rki4State.validate_geometry(**args)
 
 
-def test_r8i4_state_fit_invariant(require_gpu, locks_importable):
+def test_rki4_state_fit_invariant(require_gpu, locks_importable):
     """The allocated slab bytes/layer must equal record_bytes() x n_kv x NB
     (the boot fit-invariant assert that guards against the pricing drifting
     from the allocation again)."""
-    from locks.selection.r8i4_state import R8i4State, record_bytes
-    st = R8i4State("cuda", num_layers=2, num_blocks=64, n_kv=8, G=4,
+    from locks.selection.rki4_state import Rki4State, record_bytes
+    st = Rki4State("cuda", num_layers=2, num_blocks=64, n_kv=8, G=4,
                    head_dim=128, page=16, max_reqs=1, max_pages=64)
     assert st.bytes_per_layer() == record_bytes(128, 16) * 8 * 64
 
 
-def test_r8i4_mem_config_accepts_summary_cache(locks_importable):
+def test_rki4_mem_config_accepts_summary_cache(locks_importable):
     """config.py admits mem_summary_cache and the hot_ratio knob; rejects an
     out-of-range hot_ratio.  (The score= kwarg was deleted with the variants.)"""
     from locks.config import LocksConfig
