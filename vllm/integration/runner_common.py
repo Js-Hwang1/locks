@@ -60,10 +60,6 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_max_num_seqs: int = 
                          "Results land under a B<budget>/ leaf.")
     ap.add_argument("--quest-page", type=int, default=16,
                     help="Quest / LOCKS selection page size (default 16)")
-    ap.add_argument("--magicpig-k", type=int, default=10,
-                    help="MagicPIG SimHash bits/table K (headline K10)")
-    ap.add_argument("--magicpig-l", type=int, default=150,
-                    help="MagicPIG number of SimHash tables L (headline L150)")
     ap.add_argument("--rkv-buffer", type=int, default=128,
                     help="R-KV buffer: extra slots before a compaction fires. "
                          "PUBLISHED reasoning setting 128 (README B_buffer=128); "
@@ -121,13 +117,11 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_max_num_seqs: int = 
 
 
 def resolve_method(args: argparse.Namespace) -> str:
-    """fullkv | locks | quest | magicpig, explicit --method winning over --tag."""
+    """fullkv | locks | quest, explicit --method winning over --tag."""
     if args.method:
         assert args.method in ("fullkv", "locks", "quest",
-                               "magicpig", "rkv", "snapkv", "lse", "kvzip",
-                               "shadowkv", "pariskv", "rocketkv",
-                               "triattention", "tova",
-                               "lazyeviction"), args.method
+                               "rkv", "lse", "shadowkv", "rocketkv",
+                               "triattention", "lazyeviction"), args.method
         return args.method
     if args.tag.startswith("locks"):
         return "locks"
@@ -135,22 +129,12 @@ def resolve_method(args: argparse.Namespace) -> str:
         return "fullkv"
     if args.tag.startswith("quest"):
         return "quest"
-    if args.tag.startswith("magicpig"):
-        return "magicpig"
     if args.tag.startswith("rkv"):
         return "rkv"
     if args.tag.startswith("triattention"):
         return "triattention"
-    if args.tag.startswith("tova"):
-        return "tova"
     if args.tag.startswith("lazyeviction"):
         return "lazyeviction"
-    if args.tag.startswith("snapkv"):
-        return "snapkv"
-    if args.tag.startswith("kvzip"):
-        return "kvzip"
-    if args.tag.startswith("pariskv"):
-        return "pariskv"
     if args.tag.startswith("rocketkv"):
         return "rocketkv"
     if args.tag.startswith("lse"):
@@ -369,27 +353,6 @@ def configure_env(args: argparse.Namespace) -> Tuple[str, bool, int]:
         max_num_seqs = args.max_num_seqs or 4
         return cr_dir, enforce_eager, max_num_seqs
 
-    if method == "magicpig":
-        # Standalone genuinely-sparse MagicPIG backend (src/magicpig). Same
-        # isolation contract as quest: VLLM_PLUGINS="magicpig" loads ONLY its
-        # entry point (excludes the auto-loading locks plugin), LOCKS_DISABLE=1.
-        # MagicPIG's knob is (K,L) SimHash, NOT a token budget; the leaf encodes
-        # the config (K{k}L{l}) and the achieved sampled fraction is measured at
-        # run time and reported on the same achieved-tokens/KV-head axis.
-        ensure_plugin(backend="magicpig")
-        os.environ["VLLM_PLUGINS"] = "magicpig"
-        os.environ["LOCKS_DISABLE"] = "1"
-        os.environ["KVCOMP_DYN_DISABLE"] = "1"
-        os.environ["KVCOMP_QUEST_DISABLE"] = "1"
-        os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-        os.environ["KVCOMP_MAGICPIG_K"] = str(args.magicpig_k)
-        os.environ["KVCOMP_MAGICPIG_L"] = str(args.magicpig_l)
-        cr_dir = f"K{args.magicpig_k}L{args.magicpig_l}"
-        # eager: data-dependent LSH sampling / gather is not cudagraph-capturable.
-        enforce_eager = True
-        max_num_seqs = args.max_num_seqs or 4
-        return cr_dir, enforce_eager, max_num_seqs
-
     if method == "lse":
         # Standalone exact log-sum-exp page selection (src/lse): the LOCKS
         # objective with NO summary. --budget B is a token budget (B{budget} leaf,
@@ -408,8 +371,8 @@ def configure_env(args: argparse.Namespace) -> Tuple[str, bool, int]:
         max_num_seqs = args.max_num_seqs or 4
         return cr_dir, enforce_eager, max_num_seqs
 
-    if method in ("rkv", "snapkv"):
-        # Standalone genuinely-sparse eviction backends (src/rkv, src/snapkv).
+    if method in ("rkv"):
+        # Standalone genuinely-sparse eviction backends (src/rkv).
         # Both are FIXED-budget: --budget B is a real token budget (same B{budget}
         # leaf / achieved axis as Quest). Same isolation contract as quest.
         ensure_plugin(backend=method)
@@ -455,23 +418,6 @@ def configure_env(args: argparse.Namespace) -> Tuple[str, bool, int]:
         max_num_seqs = args.max_num_seqs or 4
         return cr_dir, enforce_eager, max_num_seqs
 
-    if method == "tova":
-        # Standalone src/tova backend: TOVA attention-based decode-time eviction.
-        # --budget B => KVCOMP_TOVA_BUDGET = cache_size (total resident tokens per
-        # layer, SHARED across KV heads). No sink / local / buffer / lambda knobs.
-        ensure_plugin(backend="tova")
-        os.environ["VLLM_PLUGINS"] = "tova"
-        os.environ["LOCKS_DISABLE"] = "1"
-        os.environ["KVCOMP_DYN_DISABLE"] = "1"
-        os.environ["KVCOMP_QUEST_DISABLE"] = "1"
-        os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-        if args.budget > 0:
-            os.environ["KVCOMP_TOVA_BUDGET"] = str(args.budget)
-        cr_dir = f"B{args.budget}" if args.budget > 0 else f"cr{args.cr:g}"
-        enforce_eager = True
-        max_num_seqs = args.max_num_seqs or 4
-        return cr_dir, enforce_eager, max_num_seqs
-
     if method == "triattention":
         # Standalone src/triattention backend: decode-time trigonometric selection.
         # --budget B => KVCOMP_TRIATT_BUDGET; the config DERIVES final_topk =
@@ -499,25 +445,6 @@ def configure_env(args: argparse.Namespace) -> Tuple[str, bool, int]:
         cr_dir = f"B{args.budget}" if args.budget > 0 else f"cr{args.cr:g}"
         enforce_eager = True
         max_num_seqs = args.max_num_seqs or 4
-        return cr_dir, enforce_eager, max_num_seqs
-
-    if method == "kvzip":
-        # Standalone KVzip backend (src/kvzip): torch reconstruction scorer
-        # (stage 1) produces a per-(layer,kv-head) top-B kept-set; this vLLM
-        # backend decodes sparsely over that FROZEN kept-set (loaded per record
-        # via kept_store; needs max_num_seqs=1 so exactly one record is active).
-        # --budget B => KVCOMP_KVZIP_BUDGET (same B{budget} leaf as Quest/SnapKV).
-        ensure_plugin(backend="kvzip")
-        os.environ["VLLM_PLUGINS"] = "kvzip"
-        os.environ["LOCKS_DISABLE"] = "1"
-        os.environ["KVCOMP_DYN_DISABLE"] = "1"
-        os.environ["KVCOMP_QUEST_DISABLE"] = "1"
-        os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-        if args.budget > 0:
-            os.environ["KVCOMP_KVZIP_BUDGET"] = str(args.budget)
-        cr_dir = f"B{args.budget}" if args.budget > 0 else f"cr{args.cr:g}"
-        enforce_eager = True
-        max_num_seqs = 1          # one record active -> one kept-set at a time
         return cr_dir, enforce_eager, max_num_seqs
 
     if method == "rocketkv":
@@ -551,29 +478,6 @@ def configure_env(args: argparse.Namespace) -> Tuple[str, bool, int]:
             os.environ["KVCOMP_ROCKETKV_BUDGET"] = str(args.budget)
         cr_dir = f"B{args.budget}" if args.budget > 0 else f"cr{args.cr:g}"
         # eager: data-dependent top-k / gather is not cudagraph-capturable.
-        enforce_eager = True
-        max_num_seqs = args.max_num_seqs or 4
-        return cr_dir, enforce_eager, max_num_seqs
-
-    if method == "pariskv":
-        # Standalone faithful ParisKV backend (src/pariskv): pure-torch analytic
-        # PolarANN + 6-tier collision + 4-bit RaBitQ selection, decoded through our
-        # sparse token attention. FIXED-budget: --budget B => KVCOMP_PARISKV_BUDGET
-        # (same B{budget} leaf / achieved axis as Quest/SnapKV); final_topk =
-        # B - sink - local, achieved = sink+local+buffer+final_topk logged per run.
-        # Same isolation contract as quest. sink/local/interval overridable via
-        # KVCOMP_PARISKV_{SINK,LOCAL,UPDATE_INTERVAL,TOPK,FULL_ATTN} (pass-through).
-        ensure_plugin(backend="pariskv")
-        os.environ["VLLM_PLUGINS"] = "pariskv"
-        os.environ["LOCKS_DISABLE"] = "1"
-        os.environ["KVCOMP_DYN_DISABLE"] = "1"
-        os.environ["KVCOMP_QUEST_DISABLE"] = "1"
-        os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-        if args.budget > 0:
-            os.environ["KVCOMP_PARISKV_BUDGET"] = str(args.budget)
-        cr_dir = f"B{args.budget}" if args.budget > 0 else f"cr{args.cr:g}"
-        # eager: data-dependent collision/rerank top-k + gather is not
-        # cudagraph-capturable.
         enforce_eager = True
         max_num_seqs = args.max_num_seqs or 4
         return cr_dir, enforce_eager, max_num_seqs
@@ -808,49 +712,6 @@ def base_manifest(args: argparse.Namespace, *, benchmark: str, subset: str,
     #   * kept_set_bound: the decode asserts the active kept-set's ctx_len is
     #     consistent with the row it is serving, so a cell can no longer be
     #     produced from the WRONG record's selection.
-    if resolve_method(args) == "kvzip":
-        man["kvzip"] = {
-            "budget": args.budget,
-            "n_sink": int(os.environ.get("KVCOMP_KVZIP_NSINK", "4")),
-            "chunk_size": int(os.environ.get("KVCOMP_KVZIP_CHUNK", "2048")),
-            "prev_postfix": int(os.environ.get("KVCOMP_KVZIP_PREV_POSTFIX", "8")),
-            "kvzip_plus": os.environ.get("KVCOMP_KVZIP_PLUS", "0") == "1",
-            "layerwise": os.environ.get("KVCOMP_KVZIP_LAYERWISE", "0") == "1",
-            "level": ("pair-uniform"
-                      if os.environ.get("KVCOMP_KVZIP_LAYERWISE", "0") == "1"
-                      else "pair"),
-            "selection_granularity": "token",
-            "selection_unit": "kv_head",
-        }
-        try:
-            from kvzip.backend.attn import get_activation as _kz_act
-            a = _kz_act()
-            if a is not None:
-                man["kvzip_activation"] = {
-                    "eligible_steps": a["eligible"], "sparse_steps": a["sparse"],
-                    # the gate requires dense_decode_rows explicitly; omitting it
-                    # makes every cell fail with dense_decode_rows=None even at a
-                    # measured 100.00% activation.
-                    "dense_decode_rows": a["eligible"] - a["sparse"],
-                    "frac": round(a["frac"], 6),
-                    "dense_reasons": a.get("dense_fallback_reasons", {}),
-                    "VALID": bool(a["frac"] >= 1.0),
-                }
-        except Exception as e:  # noqa: BLE001
-            man["kvzip_activation"] = {"ERROR": repr(e)}
-        try:
-            from kvzip.decode import get_workload as _kz_wl
-            w = _kz_wl()
-            if w:
-                man["kvzip_workload"] = w
-                if args.budget:
-                    man["kvzip_workload"]["achieved_over_nominal_ctx"] = round(
-                        w["ctx_kept_per_kv_head_mean"] / float(args.budget), 4)
-                    man["kvzip_workload"]["achieved_over_nominal_reads"] = round(
-                        w["reads_per_kv_head_mean"] / float(args.budget), 4)
-        except Exception:  # noqa: BLE001
-            pass
-
     if resolve_method(args) == "locks":
         # THE LANE STAMP. Before 2026-07-22 a cell's kernel configuration was
         # recoverable only by grepping banners out of an engine log that may not
@@ -947,21 +808,6 @@ def base_manifest(args: argparse.Namespace, *, benchmark: str, subset: str,
                 }
         except Exception as e:  # noqa: BLE001
             man["triattention_activation"] = {"error": str(e)}
-    if resolve_method(args) == "tova":
-        man["tova"] = {"budget": args.budget}
-        try:
-            from tova.backend.attn import get_activation as _tova_act
-            a = _tova_act()
-            if a is not None:
-                man["tova_activation"] = {
-                    "sparse_decode_rows": a["sparse"],
-                    "dense_decode_rows": a["dense"],
-                    "frac": round(a["frac"], 6),
-                    "dense_reasons": a["dense_reasons"],
-                    "VALID": bool(a["frac"] >= 1.0),
-                }
-        except Exception as e:  # noqa: BLE001
-            man["tova_activation"] = {"error": str(e)}
     if resolve_method(args) == "lazyeviction":
         man["lazyeviction"] = {
             "budget": args.budget,
@@ -1008,18 +854,6 @@ def base_manifest(args: argparse.Namespace, *, benchmark: str, subset: str,
     # MagicPIG: record the ACHIEVED sampled fraction (the honest budget axis vs
     # Quest). The backend runs in-process (V1_MULTIPROCESSING=0), so its decode
     # counter is readable here. Also stamp the (K,L) config.
-    if resolve_method(args) == "magicpig":
-        man["magicpig"] = {"K": args.magicpig_k, "L": args.magicpig_l}
-        try:
-            from magicpig.decode import get_workload
-            wl = get_workload()
-            if wl is not None:
-                man["magicpig"]["achieved_frac"] = round(wl["frac"], 5)
-                man["magicpig"]["attended_per_head"] = round(
-                    wl["attended"] / max(1, wl["steps"]), 2)
-                man["magicpig"]["decode_steps"] = wl["steps"]
-        except Exception as e:  # never let accounting break a run
-            man["magicpig"]["workload_error"] = str(e)
     # RocketKV: (a) SPARSE ACTIVATION -- the same validity gate as quest/shadowkv
     # (src/rocketkv/backend/attn.py had the identical `max_query_len != 1` whole-
     # step bail until the batch-split landed, so pre-fix cells could be part
@@ -1068,23 +902,6 @@ def base_manifest(args: argparse.Namespace, *, benchmark: str, subset: str,
     # ParisKV: record the ACHIEVED attended tokens/kv-head + dense-step fraction
     # (the honest budget axis; in-process since V1_MULTIPROCESSING=0). Stamp the
     # config knobs so achieved-vs-nominal is auditable.
-    if resolve_method(args) == "pariskv":
-        man["pariskv"] = {
-            "budget": args.budget,
-            "sink": int(os.environ.get("KVCOMP_PARISKV_SINK", "4")),
-            "local": int(os.environ.get("KVCOMP_PARISKV_LOCAL", "64")),
-            "update_interval": int(os.environ.get("KVCOMP_PARISKV_UPDATE_INTERVAL", "128")),
-            "final_topk": int(os.environ.get("KVCOMP_PARISKV_TOPK", "0"))
-            or max(1, args.budget - int(os.environ.get("KVCOMP_PARISKV_SINK", "4"))
-                   - int(os.environ.get("KVCOMP_PARISKV_LOCAL", "64"))),
-        }
-        try:
-            from pariskv.decode import get_workload
-            wl = get_workload()
-            if wl is not None:
-                man["pariskv"].update(wl)
-        except Exception as e:  # never let accounting break a run
-            man["pariskv"]["workload_error"] = str(e)
     man.update(extra)
     return man
 

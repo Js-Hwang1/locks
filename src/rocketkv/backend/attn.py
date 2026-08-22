@@ -3,7 +3,7 @@
 Prefill/mixed runs stock FA but seeds each sequence's observation window with its
 trailing prompt queries; pure decode on a non-dense layer runs stage 1 once
 (permanent SnapKV++ eviction) and stage 2 (HSA top-k) every step. Everything else
-inherits stock FA (same contract as src/snapkv, src/chunkkv).
+inherits stock FA (same contract as src/quest).
 
 A MIXED chunked-prefill step (another sequence's prefill chunk co-scheduled with
 this sequence's decode row) does NOT bail to dense any more: it seeds the prefill

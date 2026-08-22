@@ -57,30 +57,20 @@ sm_120 env-block families (auto-selected by method; see registry):
 | `--method`      | what it is                                         | budget axis            | plugin / runner-method | tag        |
 |-----------------|----------------------------------------------------|------------------------|------------------------|------------|
 | `fullkv`        | dense reference (same-engine, every table needs it)| none (`dense`)         | fullkv                 | `fullkv`   |
-| `locks-quad`    | **LOCKS flagship**: adaptive topp+kvunion coverage | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `quad`\*   |
+| `locks-quad`    | LOCKS adaptive-coverage variant (dynkv path) | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `quad`\*   |
 | `locks-lse-cov` | LOCKS coverage with exact-LSE page mass            | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `lse5`\*   |
-| `locksfast`     | LOCKS-Fast: fixed-budget deployable release (CLSE) | `--budget` (grid)      | locks (`locksfast`)    | `locks-fast` |
-| `locks-rki4`   | LOCKS-Fast, packed rank-8 int4 CLSE                | `--budget` (grid)      | locks (`locksfast`)    | `locks-rki4` |
+| `locksfast`     | **LOCKS flagship (paper)**: rki4 fixed-budget, full-resident, nrm combine | `--budget` (grid)      | locks (`locksfast`)    | `locks-fast` |
+| `locks-rki4`   | LOCKS-Fast, rki4 rank-8 int4 (fixed budget)                | `--budget` (grid)      | locks (`locksfast`)    | `locks-rki4` |
 | `locks-r4`      | LOCKS-Fast, pure rank-4 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r4` |
 | `locks-r2`      | LOCKS-Fast, pure rank-2 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r2` |
 | `lse`           | exact log-sum-exp oracle, nrm GQA combine          | `--budget` (grid)      | lse                    | `lse-nrm`  |
 | `quest`         | Quest page-max bound selection                     | `--budget` (grid)      | quest                  | `quest`    |
-| `snapkv`        | SnapKV prefill-commit eviction                     | `--budget` (grid)      | snapkv                 | `snapkv`   |
-| `chunkkv`       | ChunkKV chunk-level eviction (NeurIPS'25); faithful port of the official NVIDIA/kvpress `ChunkKVPress(SnapKVPress(), chunk_length=20)`, selection shared across KV heads, keeps top-(B//20) chunks | `--budget` (grid)      | chunkkv                | `chunkkv`  |
 | `rkv`           | R-KV redundancy + importance eviction              | `--budget` (grid)      | rkv                    | `rkv`      |
-| `magicpig`      | MagicPIG LSH sampling                              | `(K,L)` = (10,150)     | magicpig               | `magicpig` |
-| `kvzip`         | KVzip context-reconstruction **(STUB)**            | `KVCOMP_KVZIP_BUDGET`  | kvzip (porting)        | --         |
-| `vattention`    | vAttention adaptive-sampling **(STUB)**            | `base_rate` (not tokens)| HF hub adapter        | --         |
 
 Budget grid (tokens per (layer, KV-head)): **{64, 128, 256, 512, 1024, 2048}**.
-\* the coverage-path flagship's published tags are `quad5`/`quad10` (cr0.95/0.90)
+\* the adaptive-coverage variant's published tags are `quad5`/`quad10` (cr0.95/0.90)
 and `lse5`; pass `--tag quad5` etc. to land in the published result dir.
 
-Stubs are listed for discoverability but refuse to dispatch through `run.py`
-until the parent finishes the port (`src/kvzip/`, `baselines/sparse-attention-
-hub/`). vAttention is a different execution path entirely (HF `ModelAdapter`,
-not a vLLM plugin; knob is a sampling base-rate, not a token budget) -- run it
-via `baselines/smoke_vattention.py`.
 
 ## Benchmarks
 
@@ -89,7 +79,7 @@ via `baselines/smoke_vattention.py`.
 | `longbenchv1` | `vllm/integration/run_longbench_vllm.py`   | llama3.1-8B  | `--subset` (14 subsets, or `all`)               | full (frac 1.0) |
 | `ruler`       | `vllm/integration/run_ruler_vllm.py`       | llama3.1-8B  | `--length` {4096,8192,16384,32768} + `--subset all` (13 tasks) | frac 0.1 |
 | `math500`     | `vllm/integration/run_reasoning_vllm.py`   | qwen3-4B     | fixed subset math500 (thinking ON)              | frac 0.1        |
-| `aime25`      | `vllm/integration/run_reasoning_vllm.py`   | qwen3-4B     | fixed subset aime25, avg@k (~38912 tok)         | full (frac 1.0) |
+| `aime26`      | `vllm/integration/run_reasoning_vllm.py`   | qwen3-4B     | fixed subset aime26, avg@k (~38912 tok)         | full (frac 1.0) |
 
 LongBench-v1 subsets: `narrativeqa qasper multifieldqa_en hotpotqa 2wikimqa
 musique dureader gov_report qmsum multi_news trec triviaqa samsum
@@ -103,23 +93,23 @@ run_*.py` delegate to these runners; prefer `run.py` (it also builds the env).
 ## Command matrix (one line per cell)
 
 Retrieval (LongBench-v1, `--subset <s>`; RULER, `--length <L> --subset all`).
-Reasoning (math500 / aime25; no subset flag).
+Reasoning (math500 / aime26; no subset flag).
 
 ```bash
 # ---- FullKV dense reference (run once per benchmark; no budget) ----
 python benchmarks/run.py --method fullkv --bench longbenchv1 --subset hotpotqa --gpu 0
 python benchmarks/run.py --method fullkv --bench ruler --length 16384 --subset all --fraction 0.1 --gpu 0
-python benchmarks/run.py --method fullkv --bench aime25 --gpu 0
+python benchmarks/run.py --method fullkv --bench aime26 --gpu 0
 python benchmarks/run.py --method fullkv --bench math500 --gpu 0
 #   (match a coverage table's engine with --backend v0.)
 
 # ---- LOCKS-Fast (fixed budget; sweep --budget over {64,128,256,512,1024,2048}) ----
 python benchmarks/run.py --method locks-rki4 --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
 python benchmarks/run.py --method locks-r4    --bench ruler --length 16384 --subset all --budget 128 --fraction 0.1 --gpu 1
-python benchmarks/run.py --method locks-r2    --bench aime25 --budget 512 --gpu 1
+python benchmarks/run.py --method locks-r2    --bench aime26 --budget 512 --gpu 1
 python benchmarks/run.py --method locksfast   --bench math500 --budget 256 --gpu 1
 
-# ---- LOCKS flagship (adaptive coverage; --cr in {0.90,0.95}; tag quad5/quad10) ----
+# ---- LOCKS adaptive-coverage variant (optional; --cr in {0.90,0.95}; tag quad5/quad10) ----
 python benchmarks/run.py --method locks-quad --bench longbenchv1 --subset qasper --cr 0.95 --tag quad5  --gpu 2
 python benchmarks/run.py --method locks-quad --bench longbenchv1 --subset qasper --cr 0.90 --tag quad10 --gpu 2
 
@@ -127,11 +117,9 @@ python benchmarks/run.py --method locks-quad --bench longbenchv1 --subset qasper
 python benchmarks/run.py --method lse --bench longbenchv1 --subset qasper --budget 128 --gpu 3
 python benchmarks/run.py --method lse --bench ruler --length 16384 --subset all --budget 128 --fraction 0.1 --gpu 3
 
-# ---- prior-art baselines (fixed budget; magicpig has no budget) ----
+# ---- prior-art baselines (fixed budget) ----
 python benchmarks/run.py --method quest    --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 4
-python benchmarks/run.py --method snapkv   --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 5
 python benchmarks/run.py --method rkv      --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 6
-python benchmarks/run.py --method magicpig --bench longbenchv1 --subset hotpotqa --gpu 7
 ```
 
 Sweep a full budget grid for one (method, bench) across GPUs, e.g.:
@@ -160,8 +148,8 @@ results/{model}-vllm/{tag}/{benchmark}/{subset}/{cr_dir}/seed{seed}/{part}/
 | `model`    | `llama3.1-8B` (retrieval) / `qwen3-4B` (reasoning)                  |
 | `tag`      | method's canonical tag (table above) or `--tag`                    |
 | `benchmark`| `longbench` / `ruler` / `reasoning`                                 |
-| `subset`   | LongBench subset / RULER `{length}/{task}` / `math500` / `aime25`   |
-| `cr_dir`   | `B{budget}` (tokens) · `cr{C}` (coverage) · `cr0` (fullkv) · `K10L150` (magicpig) |
+| `subset`   | LongBench subset / RULER `{length}/{task}` / `math500` / `aime26`   |
+| `cr_dir`   | `B{budget}` (tokens) · `cr{C}` (coverage) · `cr0` (fullkv) |
 | `seed`     | `seed0` (single seed unless a band is requested)                   |
 | `part`     | `limit{N}` > `frac{f}` > `full` (full == fraction 1.0)             |
 
@@ -172,15 +160,4 @@ record subset, at `frac0.1` (>= 50 records) minimum.
 
 ## When the stubs land
 
-- **kvzip**: `src/kvzip/` (config + reference scorer ready; parent finishing the
-  vLLM backend + parity). Budget is `KVCOMP_KVZIP_BUDGET` (tokens/unit), NOT
-  `--budget`; knobs `KVCOMP_KVZIP_{NSINK,CHUNK,PLUS,LAYERWISE,DENSE_LAYERS}`.
-  To enable: drop `stub=True` in `registry.py`, add the budget-env wiring
-  (`budget_style` handling for an env-carried budget), and verify parity with
-  `src/kvzip/smoke_scorer.py PARITY=1`.
-- **vattention**: `baselines/sparse-attention-hub/` (ICLR'26 adaptive sampler).
-  Runs through the hub's HF `ModelAdapter` benchmark harness, not a vLLM plugin,
-  so it needs its own `--bench` dispatch (or keep it out of `run.py` and drive it
-  via `baselines/smoke_vattention.py`). Knob is `base_rate_sampling`
-  (epsilon=0.1, delta=0.05), not a token budget.
-```
+

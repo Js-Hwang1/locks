@@ -48,9 +48,8 @@ def ensure_plugin(backend: str = "v0") -> None:
     dynkv entry point exists no matter what ran before; the quest dist-info is
     separate (filtered by name), so quest and locks/dynkv can coexist in SITE.
     """
-    assert backend in ("v0", "v1", "quest", "magicpig", "rkv", "snapkv", "lse", "shadowkv",
-                       "locks", "kvzip", "pariskv", "rocketkv", "triattention", "tova",
-                       "lazyeviction"), backend
+    assert backend in ("v0", "v1", "quest", "rkv", "lse", "shadowkv",
+                       "locks", "rocketkv", "triattention", "lazyeviction"), backend
     shutil.copy(REPO / "vllm" / "integration" / "dynkv_plugin.py",
                 SITE / "dynkv_plugin.py")
     shutil.copy(REPO / "vllm" / "integration" / "dynkv_backend_v1.py",
@@ -73,19 +72,8 @@ def ensure_plugin(backend: str = "v0") -> None:
         (di / "entry_points.txt").write_text(
             "[vllm.general_plugins]\nquest = quest.backend.register:register\n")
         (di / "RECORD").write_text("")
-    elif backend == "magicpig":
-        # Standalone src/magicpig backend: entry point only (module on PYTHONPATH).
-        di = SITE / "magicpig_backend-0.1.dist-info"
-        di.mkdir(exist_ok=True)
-        (di / "METADATA").write_text(
-            "Metadata-Version: 2.1\nName: magicpig-backend\nVersion: 0.1\n")
-        (di / "entry_points.txt").write_text(
-            "[vllm.general_plugins]\nmagicpig = magicpig.backend.register:register\n")
-        (di / "RECORD").write_text("")
-    elif backend in ("rkv", "snapkv", "lse", "locks", "shadowkv", "kvzip",
-                     "pariskv", "rocketkv", "triattention", "tova", "lazyeviction"):
-        # Standalone src/rkv, src/snapkv, src/lse, src/locks, src/kvzip,
-        # src/pariskv: entry point only (module already on PYTHONPATH).
+    elif backend in ("rkv", "lse", "locks", "shadowkv", "rocketkv", "triattention", "lazyeviction"):
+        # Standalone src/rkv, src/lse, src/locks:
         di = SITE / f"{backend}_backend-0.1.dist-info"
         di.mkdir(exist_ok=True)
         (di / "METADATA").write_text(

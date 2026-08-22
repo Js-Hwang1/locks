@@ -1,6 +1,6 @@
 """register() -- the vLLM general-plugin entry point for the R-KV backend.
 
-Mirrors src/quest / src/magicpig: patches CudaPlatform.get_attn_backend_cls so the
+Mirrors src/quest: patches CudaPlatform.get_attn_backend_cls so the
 FlashAttention choice is replaced by RKVAttentionBackend (a FlashAttentionBackend
 subclass -> non-decode paths inherit stock FA, resident K+V cache shape).
 KVCOMP_RKV_DISABLE=1 makes register() inert. get_name() stays "FLASH_ATTN".

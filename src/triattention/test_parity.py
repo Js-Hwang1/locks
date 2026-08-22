@@ -7,7 +7,7 @@ imports the UNMODIFIED official scorers:
 Both are exercised on identical inputs and compared to src/triattention/select.py.
 This does NOT substitute an oracle: it gates OUR approximate trigonometric score
 against the repo's own approximate trigonometric score (scores allclose + top-k
-identical). Mirrors src/pariskv/test_parity.py, src/quest/test_fused_parity.py.
+identical). Mirrors src/quest/test_parity.py, src/quest/test_fused_parity.py.
 
 Usage (in container):  PYTHONPATH=.../src:.../baselines/TriAttention python \
     src/triattention/test_parity.py

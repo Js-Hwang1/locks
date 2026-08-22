@@ -9,5 +9,5 @@ Decoded through our vLLM per-q-head sparse token attention (src/sparse_kernels.
 qh_decode); calibration is one-time per model (scripts/calibrate.py). NO custom CUDA
 (the repo ships none for the accuracy path), NO reliance on its bespoke vLLM runtime.
 Parity-gated bitwise against the shipped repo torch references (test_parity.py).
-Mirrors src/pariskv / src/quest / src/shadowkv backend contract.
+Mirrors src/quest / src/shadowkv backend contract.
 """

@@ -12,7 +12,7 @@ accuracy path), NO reliance on its bespoke vLLM runtime plugin -- only its
 deterministic trigonometric scorer, parity-gated bitwise against the shipped repo
 references triattention.vllm.core.scoring.compute_scores_pytorch AND
 triattention.methods.pruning_utils.score_keys_for_round (see test_parity.py).
-Mirrors src/pariskv / src/quest / src/shadowkv backend contract.
+Mirrors src/quest / src/shadowkv backend contract.
 
 GRANULARITY: PER-TOKEN (the native code selects individual token positions via
 torch.topk over seq_len, compressor.py:_select_topk / methods/triattention.py:
@@ -31,7 +31,7 @@ selected). Our shared budget axis B maps to
 so ACHIEVED attended tokens/KV-head = sink + local + buffer + final_topk ~= B
 (buffer = tokens generated since the last re-selection; logged per run). Native
 window_size=128 (recent-protect) is exposed as `local`; we default it to 64 (as
-src/pariskv) so the small-B cells {64,128} are reachable, and log achieved reads.
+src/quest) so the small-B cells {64,128} are reachable, and log achieved reads.
 
 Env (from_env): KVCOMP_TRIATT_BUDGET (achieved-budget target; sets final_topk),
 KVCOMP_TRIATT_TOPK (explicit final_topk override, wins over BUDGET),

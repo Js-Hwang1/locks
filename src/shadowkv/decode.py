@@ -24,8 +24,8 @@ per KV-head, so this is a small dense matmul per (layer, step).  Accuracy runs a
 not timed (CLAUDE.md: ShadowKV's contribution we reproduce is its APPROXIMATION,
 not its throughput system), so no kernel work is warranted here.
 
-State keyed by the sequence's first two physical blocks (mirrors src/pariskv,
-src/snapkv).  Achieved attended tokens/KV-head accumulate at layer 0 and are read
+State keyed by the sequence's first two physical blocks (mirrors src/quest,
+src/quest).  Achieved attended tokens/KV-head accumulate at layer 0 and are read
 by runner_common.base_manifest.
 """
 from __future__ import annotations

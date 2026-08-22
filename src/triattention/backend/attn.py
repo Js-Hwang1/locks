@@ -1,7 +1,7 @@
 """TriattnAttentionImpl -- FlashAttentionImpl + genuinely-sparse TriAttention decode.
 
 Prefill / mixed / cascade / non-decoder paths inherit stock FlashAttention (this is
-a FlashAttentionImpl subclass, same contract as src/pariskv / src/snapkv). Pure
+a FlashAttentionImpl subclass, same contract as src/quest). Pure
 single-token decode on every decoder layer runs the faithful TriAttention
 trigonometric selection over the paged K_rot cache, reading only the selected tokens
 via the per-q-head sparse token kernel. The calibrated per-model stats are loaded

@@ -333,8 +333,7 @@ def verify_log(run, log):
     try:
         for line in open(log, errors="replace"):
             if "ACTIVE" in line and any(b in line for b in (
-                    "dynkv", "quest_plugin", "[quest]", "[magicpig]",
-                    "[rkv]", "[snapkv]", "[lse]")):
+                    "dynkv", "quest_plugin", "[quest]", "[rkv]", "[lse]")):
                 active = True
             if "fallback" in line:
                 fallback += 1

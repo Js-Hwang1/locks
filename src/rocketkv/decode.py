@@ -23,7 +23,7 @@ Faithfulness notes:
     GQA union tax: attended tokens per KV head == attended per query head == k2.
 
 State keyed by the sequence's first two physical blocks (contract of
-src/snapkv/decode.py and src/chunkkv/decode.py).
+src/quest/decode.py and src/quest/decode.py).
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ except Exception:                       # noqa: BLE001 (CPU tests / no triton)
 
 
 # --------------------------------------------------------------------------- #
-# achieved-workload accounting (same convention as src/chunkkv, src/pariskv)   #
+# achieved-workload accounting (same convention as src/quest)   #
 # --------------------------------------------------------------------------- #
 _WL = {"attended": 0, "steps": 0, "resident": 0, "aux_equiv": 0.0,
        "n_prompts": 0, "prompt_budget": 0, "chunk_size": 0, "k1": 0, "k2": 0,
@@ -158,7 +158,7 @@ def rocketkv_seed_window(state: Dict[int, RocketKVSeqState], query: torch.Tensor
         if e - s <= 1:
             # 1-token spans are decode rows folded into a mixed batch; seeding
             # from them would also retain the step's whole query tensor
-            # (the src/chunkkv OOM trap).
+            # (the src/quest OOM trap).
             continue
         fb0 = int(bt[r, 0]); fb1 = int(bt[r, 1]) if bt.shape[1] > 1 else -1
         st = state.get(fb0)
@@ -350,7 +350,7 @@ def rocketkv_sparse_decode(state: Dict[int, RocketKVSeqState], query: torch.Tens
 
     if _HAS_KERNEL and query.is_cuda:
         # BATCHED attention: the per-KV-head selection is expanded to its G query
-        # heads and streamed in ONE token-kernel launch (contract of src/snapkv).
+        # heads and streamed in ONE token-kernel launch (contract of src/quest).
         cnts = torch.tensor([s.shape[1] for s in sel_list], device=dev,
                             dtype=torch.int32)
         cap = int(cnts.max())

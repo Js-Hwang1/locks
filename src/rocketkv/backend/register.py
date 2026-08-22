@@ -1,5 +1,5 @@
 """register() -- vLLM general-plugin entry point for the RocketKV backend.
-Mirrors src/snapkv/backend/register.py. KVCOMP_ROCKETKV_DISABLE=1 makes it inert."""
+Mirrors src/quest/backend/register.py. KVCOMP_ROCKETKV_DISABLE=1 makes it inert."""
 from __future__ import annotations
 
 import os

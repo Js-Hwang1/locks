@@ -1,7 +1,7 @@
 """ShadowkvAttentionImpl -- FlashAttentionImpl + faithful ShadowKV sparse decode.
 
 Prefill / mixed / cascade / non-decoder paths inherit stock FlashAttention (same
-contract as src/pariskv, src/snapkv, src/kvzip), so TTFT is untouched.  Pure
+contract as src/quest), so TTFT is untouched.  Pure
 single-token decode on every decoder layer runs the ShadowKV approximation:
 exact-key landmark retrieval + low-rank reconstruction of the selected chunks.
 There is NO redundant dense pass on a sparse step.

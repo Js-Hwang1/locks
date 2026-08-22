@@ -5,7 +5,7 @@ layer we also SEED each prefilling sequence's observation window with its traili
 prompt queries (official seed_window) before delegating. Pure single-token decode
 on a non-dense layer runs R-KV buffered streaming eviction + sparse attention over
 the kept set. Every other path inherits stock FA (this is a FlashAttentionImpl
-subclass, same fairness contract as src/quest / src/magicpig).
+subclass, same fairness contract as src/quest).
 
 SPARSE-ACTIVATION ACCOUNTING (always on; mirrors src/quest, src/lse). An R-KV cell
 is only an R-KV result if EVERY eligible decode row took the sparse path. Under

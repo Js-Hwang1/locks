@@ -51,7 +51,7 @@ RESULTS LAYOUT (owned by runner_common.leaf_dir/part_dir; preserved exactly)
 ----------------------------------------------------------------------------
   results/{model}-vllm/{tag}/{benchmark}/{subset}/{cr_dir}/seed{seed}/{part}
     cr_dir : B{budget} (tokens) | cr{C} (coverage) | cr0 (fullkv) |
-             K{k}L{l} (magicpig)
+
     part   : limit{N} > frac{f} > full   (full == fraction 1.0)
 """
 from __future__ import annotations
@@ -462,7 +462,7 @@ def bench_ctx_ceiling(bench: "Bench", length: Any = None) -> int:
 # --------------------------------------------------------------------------- #
 # METHODS: human name -> how to run it.
 #   runner_method : value passed to the runner's --method (resolve_method set:
-#                   fullkv|locks|locksfast|quest|magicpig|rkv|snapkv|lse).
+#                   fullkv|locks|locksfast|quest|rkv|lse).
 #   family        : "locksfast" | "dynkv" | "fa" -- selects the container-env block.
 #   budget_style  : "tokens"   -> --budget B (grid BUDGET_GRID); cr_dir=B{b}; v1.
 #                   "coverage" -> --cr C --table kvunion; cr_dir=cr{C}; v0.
@@ -545,19 +545,12 @@ METHODS: Dict[str, Method] = {
     "quest": Method("quest", "quest", family="fa", budget_style="tokens",
                     backend="v1",
                     note="Quest page-max bound selection (src/quest)."),
-    "snapkv": Method("snapkv", "snapkv", family="fa", budget_style="tokens",
-                     backend="v1",
-                     note="SnapKV prefill-commit eviction (src/snapkv)."),
     "rkv": Method("rkv", "rkv", family="fa", budget_style="tokens", backend="v1",
                   note="R-KV redundancy+importance eviction (src/rkv)."),
     "triattention": Method("triattention", "triattention", family="fa",
                            budget_style="tokens", backend="v1",
                            note="TriAttention trigonometric decode-time selection "
                                 "(src/triattention); final_topk = B - sink - local."),
-    "tova": Method("tova", "tova", family="fa", budget_style="tokens",
-                   backend="v1",
-                   note="TOVA attention-based decode-time eviction (src/tova); "
-                        "cache_size = B, one kept-set shared across KV heads."),
     "lazyeviction": Method(
         "lazyeviction", "lazyeviction", family="fa",
         budget_style="tokens", backend="v1",
@@ -566,12 +559,6 @@ METHODS: Dict[str, Method] = {
              "KVCOMP_LAZYEVICT_BUDGET = max_kv_capacity (per QUERY-head); "
              "W=obs_size defaults to published AIME ratio 363/1492*B "
              "(KVCOMP_LAZYEVICT_WINDOW to override), alpha=1e-4."),
-    "magicpig": Method(
-        "magicpig", "magicpig", family="fa", budget_style="klsh", backend="v1",
-        flags=("--magicpig-k", "10", "--magicpig-l", "150"),
-        note="MagicPIG LSH sampling; knob = (K,L) not a token budget. "
-             "cr_dir=K10L150.",
-    ),
     "shadowkv": Method(
         "shadowkv", "shadowkv", family="fa", budget_style="tokens", backend="v1",
         # KVCOMP_SHADOWKV_HF_ID is set by runner_common.configure_env from the
@@ -610,68 +597,7 @@ METHODS: Dict[str, Method] = {
              "no GQA union tax. Whole grid 64..2048 is natively supported.",
     ),
 
-    "pariskv": Method(
-        "pariskv", "pariskv", family="fa", budget_style="tokens", backend="v1",
-        note="ParisKV analytic PolarANN + 6-tier collision + 4-bit RaBitQ "
-             "selection (src/pariskv; faithful pure-torch, parity-gated). "
-             "--budget B => KVCOMP_PARISKV_BUDGET; final_topk=B-sink-local, "
-             "achieved=sink+local+buffer+final_topk logged (cr_dir=B{budget}). "
-             "Knobs KVCOMP_PARISKV_{SINK=4,LOCAL=64,UPDATE_INTERVAL=128,TOPK,"
-             "FULL_ATTN=2000}. B<=256 hits the sink+local floor (off-regime).",
-    ),
 
-    # ---- stubs: parent porting the backend. Config knobs captured; NOT yet
-    #      dispatchable through run.py. ----------------------------------------
-    "kvzip": Method(
-        "kvzip", "kvzip", family="fa", budget_style="tokens", backend="v1",
-        flags=("--phase", "decode",
-               "--ksdir", "<ROOT>/results/_kvzip_keptsets"),
-        runner_by_leaf={
-            "ruler": "vllm/integration/run_kvzip_ruler.py",
-            "longbench": "vllm/integration/run_kvzip_longbench.py"},
-        note="KVzip context-reconstruction (Kim et al., NeurIPS'25; src/kvzip). "
-             "TWO phases. Only the SCORE phase is outside run.py, and only "
-             "because it is not a vLLM run at all: it is a torch reconstruction "
-             "pass (transformers + src/kvzip/reference.py) that writes per-record "
-             "kept-sets to --ksdir, so there is no engine to configure and no "
-             "decode activation to gate. Run it with "
-             "benchmarks/kvzip_sweep.py --phase score. "
-             "The DECODE phase IS dispatched through run.py like every other "
-             "arm and gets the same post-run correctness gate; it needs its own "
-             "runner (runner_by_leaf) only because the standard runner never "
-             "activates a kept-set, and without one every decode step would trip "
-             "the `no_kept_set` gate and be served by stock FullKV. "
-             "max_num_seqs is FORCED to 1 (runner_common.configure_env): "
-             "kept_store binds ONE record at a time and the backend cannot map a "
-             "batch row to its record, so mns>1 is a hard assert rather than "
-             "cross-record corruption. "
-             "SELECTION: token-level (no pages), per KV HEAD (score is the max "
-             "over the GQA group), so there is no GQA union tax. "
-             "BUDGET: --budget B => KVCOMP_KVZIP_BUDGET, and the offline eviction "
-             "is the official `--level pair` GLOBAL top-k across all "
-             "(layer, KV-head, position) with the total pinned to B*n_layer*nKV, "
-             "so B is the MEAN tokens/(layer,KV-head), not a per-unit cap. "
-             "ACHIEVED > NOMINAL: KVzip never evicts the question or the "
-             "generated turn, so the decode also reads the whole tail "
-             "[ctx_len, S); manifest kvzip_workload stamps "
-             "ctx_kept_per_kv_head_mean (== B) and reads_per_kv_head_mean "
-             "(== B + tail), and comparisons must use the latter. "
-             "Knobs KVCOMP_KVZIP_{NSINK=4,CHUNK=2048,PREV_POSTFIX=8,PLUS,"
-             "LAYERWISE,DENSE_LAYERS}; LAYERWISE=1 is the paper's `pair-uniform` "
-             "ABLATION (App. C.4) and must not be used for a KVzip row. "
-             "Paper-validated regime is a RETAINED RATIO of 0.1..0.9, i.e. "
-             "B >= 0.1*L_ctx; below that KVzip still runs (its only floor is "
-             "n_sink=4) but is outside anything the authors report.",
-    ),
-    "vattention": Method(
-        "vattention", "vattention", family="fa", budget_style="tokens",
-        backend="v1", stub=True,
-        note="vAttention adaptive-sampling masker (baselines/sparse-attention-"
-             "hub). NOT a vLLM plugin: runs via the hub's HF ModelAdapter "
-             "harness (baselines/smoke_vattention.py); knob = base_rate_sampling "
-             "(epsilon=0.1, delta=0.05), NOT a token budget. Different dispatch "
-             "path -- STUB.",
-    ),
 }
 
 

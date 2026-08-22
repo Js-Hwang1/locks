@@ -228,9 +228,7 @@ def build_runner_cmd(method: R.Method, bench: R.Bench, args, root: str) -> list[
 # single spelling is correct and no compat entry is needed. If a key is ever
 # renamed again, migrate the manifests in the same change.
 _ACT_KEYS = ("locks_activation", "lse_activation", "quest_activation",
-             "shadowkv_activation", "rocketkv_activation", "kvzip_activation",
-             "rkv_activation", "triattention_activation", "tova_activation",
-             "lazyeviction_activation")
+             "shadowkv_activation", "rocketkv_activation", "rkv_activation", "triattention_activation", "lazyeviction_activation")
 
 # Methods that MUST prove they ran sparse. For these a MISSING activation block
 # is a FAILURE, not a pass. Several ports (chunkkv, rkv, hardkv,

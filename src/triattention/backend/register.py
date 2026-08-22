@@ -1,5 +1,5 @@
 """register() -- vLLM general-plugin entry point for the TriAttention backend.
-Mirrors src/pariskv/backend/register.py. KVCOMP_TRIATT_DISABLE=1 makes it inert."""
+Mirrors src/quest/backend/register.py. KVCOMP_TRIATT_DISABLE=1 makes it inert."""
 from __future__ import annotations
 
 import os

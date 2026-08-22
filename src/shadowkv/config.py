@@ -21,7 +21,7 @@ attended count is 2048 + 48*8 + 32 = 2464 tokens/KV-head, i.e. 20% above the
 nominal 2048.  Reporting ShadowKV at "B=2048" using sparse_budget=2048 would
 therefore give it a ~20% budget advantage over Quest/ChunkKV/ParisKV/LOCKS.
 
-We follow the repo convention (src/pariskv/config.py, src/chunkkv): B is the
+We follow the repo convention (src/quest/config.py): B is the
 ACHIEVED attended tokens per KV-head.  `sparse_budget` is solved DOWN from B:
 
     largest sb, multiple of chunk_size, with

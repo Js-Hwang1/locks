@@ -1,9 +1,0 @@
-transformers 4.57.1
-`torch_dtype` is deprecated! Use `dtype` instead!
-Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s]Loading checkpoint shards:  25%|██▌       | 1/4 [00:03<00:10,  3.47s/it]Loading checkpoint shards:  50%|█████     | 2/4 [00:05<00:05,  2.80s/it]Loading checkpoint shards:  75%|███████▌  | 3/4 [00:09<00:03,  3.29s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:09<00:00,  2.07s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:09<00:00,  2.47s/it]
-[smoke] L=2689 budget B=64 needle_tokens=[21235, 5958, 29342, 57] at pos=[1359, 1360, 1361, 1362]
-[smoke] ran OK. layers=32 nKV=8 kept/unit=64 (want 64)
-[integrity] needle retained in 222/256 = 0.867 of units
-[integrity] mean score  needle=0.0986  filler=0.0131  ratio=7.5x
-[integrity] PASS (want needle retained >=0.80 AND needle score > 2x filler)
-SMOKE_RC=0

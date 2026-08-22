@@ -11,7 +11,7 @@ install locks-kv`).
 ## What LOCKS is
 
 At every decode step LOCKS gives each KV *page* a compact, query-independent
-summary of its keys -- the `r8i4` rank-8 int-4 page summary -- and attends only
+summary of its keys -- the `rki4` low-rank int-4 page summary -- and attends only
 the top-`b` pages that summary ranks highest per (layer, KV-head), always keeping
 the sink and most-recent pages. Because the summary tracks each page's *exact*
 attention mass, a small working set (often 5-13% of the cache) reproduces
@@ -24,9 +24,9 @@ entry point serves both **GQA** models (Llama, Qwen, GLM) and **MLA** models
 
 | path | what |
 |---|---|
-| `src/locks/` | the LOCKS method: r8i4 selector + sparse paged decode, optional DRAM value tier, and the MLA (DeepSeek latent-attention) path |
+| `src/locks/` | the LOCKS method: rki4 selector + sparse paged decode, optional DRAM value tier, and the MLA (DeepSeek latent-attention) path |
 | `src/kvcomp/` | evaluation harness -- dataset loaders, scorers, and prompt construction (engine-agnostic, byte-identical scoring across methods) |
-| `src/<baseline>/` | faithful baseline implementations: Quest, KVzip, ShadowKV, RocketKV, MagicPIG, R-KV, TriAttention, LazyEviction, TOVA, SnapKV, ParisKV, ChunkKV, HardKV, LSE |
+| `src/<baseline>/` | faithful baseline implementations: Quest, ShadowKV, RocketKV, R-KV, TriAttention, LazyEviction, LSE |
 | `vllm/integration/` | vLLM runners (RULER, LongBench, reasoning, SWE-bench, InfiniteBench) + the LOCKS / baseline attention plugins |
 | `vllm/kernels/` | the CUDA / Triton hot-path kernels |
 | `benchmarks/` | benchmark entry point (`run.py`), method/model registry, reproduction notes (`REPRODUCE.md`) |
@@ -60,7 +60,7 @@ python benchmarks/run.py --method fullkv --bench ruler --length 16384 --model ll
 python benchmarks/run.py --method locks --bench ruler --length 16384 \
     --budget 2048 --model llama3.1-8B
 
-# a baseline (Quest / KVzip / ShadowKV / RocketKV / R-KV / TriAttention / ...)
+# a baseline (Quest / ShadowKV / RocketKV / R-KV / TriAttention / ...)
 python benchmarks/run.py --method quest --bench longbenchv1 --budget 2048 --model llama3.1-8B
 ```
 
@@ -72,9 +72,8 @@ latency measurements. LOCKS itself is configured with a single `LocksConfig`
 
 ## Baselines
 
-Retrieval / long-document QA: **Quest, KVzip, ShadowKV, RocketKV** (+ SnapKV,
-ParisKV, ChunkKV, MagicPIG). Long-form reasoning: **Quest, R-KV, TriAttention,
-LazyEviction, TOVA**. All run in the same engine against the same FullKV
+Retrieval / long-document QA: **Quest, ShadowKV, RocketKV**. Long-form
+reasoning: **Quest, R-KV, TriAttention, LazyEviction**. All run in the same engine against the same FullKV
 reference on identical records; the exact-LSE (read-every-key) oracle is included
 as the selection ceiling.
 

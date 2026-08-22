@@ -21,7 +21,7 @@ If the sequence is short (S <= sink+local+final_topk, i.e. cache <= budget: nati
 "nothing to compress" branch) or the retrieval zone is empty, the step falls back to
 DENSE attention over the whole cache (TTFT/short-seq parity); the dense-step
 fraction is logged. State keyed by the sequence's first two physical blocks (mirrors
-src/pariskv / src/snapkv). Achieved attended tokens/KV-head + dense fraction
+src/quest). Achieved attended tokens/KV-head + dense fraction
 accumulate at layer 0 and are read by runner_common.base_manifest.
 """
 from __future__ import annotations
