@@ -13,7 +13,7 @@ install locks-kv`).
 At every decode step LOCKS gives each KV *page* a compact, query-independent
 summary of its keys -- the `rki4` low-rank int-4 page summary -- and attends only
 the top-`b` pages that summary ranks highest per (layer, KV-head), always keeping
-the sink and most-recent pages. Because the summary tracks each page's *exact*
+the sink and most-recent pages. Because the summary closely reconstructs each page's
 attention mass, a small working set (often 5-13% of the cache) reproduces
 full-attention quality: within ~1 point of FullKV at budgets where prior
 selectors and evictors lose 7-30+ points. Prefill is untouched (TTFT parity). One
@@ -30,7 +30,6 @@ entry point serves both **GQA** models (Llama, Qwen, GLM) and **MLA** models
 | `vllm/integration/` | vLLM runners (RULER, LongBench, reasoning, SWE-bench, InfiniteBench) + the LOCKS / baseline attention plugins |
 | `vllm/kernels/` | the CUDA / Triton hot-path kernels |
 | `benchmarks/` | benchmark entry point (`run.py`), method/model registry, reproduction notes (`REPRODUCE.md`) |
-| `configs/` | per-model and per-method configuration |
 
 ## Setup
 
@@ -65,8 +64,9 @@ python benchmarks/run.py --method quest --bench longbenchv1 --budget 2048 --mode
 ```
 
 Benches: `ruler`, `longbenchv1`, `reasoning` (MATH-500 / AIME), `infinitebench`,
-`swebench` (Verified, via the `verified-oracle` split; predictions are emitted as
-a SWE-bench `preds.jsonl` for cloud evaluation), plus `efficiency` for the decode
+`swebench` (**scaffold**: single-shot patch generation + oracle retrieval; emits a
+SWE-bench `preds.jsonl` for *external* docker/cloud evaluation -- not runnable
+in-repo yet, see `benchmarks/registry.py`), plus `efficiency` for the decode
 latency measurements. LOCKS itself is configured with a single `LocksConfig`
 (inline `LOCKS_CONFIG` JSON/YAML); see `src/locks/config.py`.
 

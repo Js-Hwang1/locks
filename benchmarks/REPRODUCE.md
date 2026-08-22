@@ -44,9 +44,6 @@ watchdog SIGKILLs pip). Bootstrap the stack on the node first (see
 sm_120 env-block families (auto-selected by method; see registry):
 - **locksfast** (`locksfast`, `locks-r*`): no `VLLM_ATTENTION_BACKEND`; stub
   `flash_attn`; materialize the locks general-plugin dist-info. backend **v1**.
-- **dynkv** (`locks-quad`, `locks-lse-cov`): no attn backend; dynkv is
-  pre-registered; adds `VLLM_ENABLE_V1_MULTIPROCESSING=0`, `HF_HUB_OFFLINE=1`,
-  `KVCOMP_DYN_WINDOW_PAGES=16`. backend **v0**.
 - **fa** (everything else): `VLLM_ATTENTION_BACKEND=FLASH_ATTN` (FA2 on sm_120).
   backend **v1**. Override with `--attn-backend ''` to let vLLM auto-select.
 
@@ -57,8 +54,6 @@ sm_120 env-block families (auto-selected by method; see registry):
 | `--method`      | what it is                                         | budget axis            | plugin / runner-method | tag        |
 |-----------------|----------------------------------------------------|------------------------|------------------------|------------|
 | `fullkv`        | dense reference (same-engine, every table needs it)| none (`dense`)         | fullkv                 | `fullkv`   |
-| `locks-quad`    | LOCKS adaptive-coverage variant (dynkv path) | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `quad`\*   |
-| `locks-lse-cov` | LOCKS coverage with exact-LSE page mass            | `--cr` {0.90,0.95}     | dynkv (`locks`)        | `lse5`\*   |
 | `locksfast`     | **LOCKS flagship (paper)**: rki4 fixed-budget, full-resident, nrm combine | `--budget` (grid)      | locks (`locksfast`)    | `locks-fast` |
 | `locks-rki4`   | LOCKS-Fast, rki4 rank-8 int4 (fixed budget)                | `--budget` (grid)      | locks (`locksfast`)    | `locks-rki4` |
 | `locks-r4`      | LOCKS-Fast, pure rank-4 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r4` |
@@ -68,8 +63,6 @@ sm_120 env-block families (auto-selected by method; see registry):
 | `rkv`           | R-KV redundancy + importance eviction              | `--budget` (grid)      | rkv                    | `rkv`      |
 
 Budget grid (tokens per (layer, KV-head)): **{64, 128, 256, 512, 1024, 2048}**.
-\* the adaptive-coverage variant's published tags are `quad5`/`quad10` (cr0.95/0.90)
-and `lse5`; pass `--tag quad5` etc. to land in the published result dir.
 
 
 ## Benchmarks
@@ -109,9 +102,6 @@ python benchmarks/run.py --method locks-r4    --bench ruler --length 16384 --sub
 python benchmarks/run.py --method locks-r2    --bench aime26 --budget 512 --gpu 1
 python benchmarks/run.py --method locksfast   --bench math500 --budget 256 --gpu 1
 
-# ---- LOCKS adaptive-coverage variant (optional; --cr in {0.90,0.95}; tag quad5/quad10) ----
-python benchmarks/run.py --method locks-quad --bench longbenchv1 --subset qasper --cr 0.95 --tag quad5  --gpu 2
-python benchmarks/run.py --method locks-quad --bench longbenchv1 --subset qasper --cr 0.90 --tag quad10 --gpu 2
 
 # ---- exact-LSE oracle (fixed budget) ----
 python benchmarks/run.py --method lse --bench longbenchv1 --subset qasper --budget 128 --gpu 3
@@ -155,9 +145,4 @@ results/{model}-vllm/{tag}/{benchmark}/{subset}/{cr_dir}/seed{seed}/{part}/
 
 Every measured claim needs a **same-engine FullKV line** for the identical
 record subset, at `frac0.1` (>= 50 records) minimum.
-
----
-
-## When the stubs land
-
 
