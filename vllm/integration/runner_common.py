@@ -241,6 +241,7 @@ def _apply_deployed_kernel_env(args: argparse.Namespace,
         hf_id=getattr(args, "hf_id", "") or "",
         max_num_seqs=max_num_seqs,
         ctx_ceiling=_ctx_ceiling(args),
+        rank=os.environ.get("LOCKS_RKI4_RANK", ""),  # alias/-env rank -> manifest
         root=str(REPO))
     for k, v in lane["env"].items():
         os.environ.setdefault(k, v)

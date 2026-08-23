@@ -83,7 +83,10 @@ For deployment (not just evaluation), install the standalone plugin:
 
 ```bash
 pip install locks-kv          # import name: locks
-export LOCKS_CONFIG='{"variant":"fast","coverage":0.95}'
+# fixed page budget. budget_pages counts SELECTED pages only, EXCLUDING the
+# always-attended sink + recent, so 126 + 1 sink + 1 recent = 128 pages =
+# 2048 tokens (the paper's b at page size 16).
+export LOCKS_CONFIG='{"variant":"fast","budget_pages":126,"sink_pages":1,"window_pages":1}'
 vllm serve meta-llama/Llama-3.1-8B-Instruct
 ```
 

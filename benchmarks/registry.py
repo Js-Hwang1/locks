@@ -333,7 +333,7 @@ def normalize_lane_request(value: str) -> str:
 
 def resolve_lane_set(*, requested: str = "", model_key: str = "",
                      hf_id: str = "", max_num_seqs: int = 1,
-                     ctx_ceiling: int = 0, root: str = "") -> Dict[str, Any]:
+                     ctx_ceiling: int = 0, rank: str = "", root: str = "") -> Dict[str, Any]:
     """Resolve the kernel lane set for ONE locks cell. Pure: same inputs ->
     same answer on the host (run.py, so --dry-run shows the truth) and inside
     the container (runner_common, which stamps it into the manifest).
@@ -394,6 +394,11 @@ def resolve_lane_set(*, requested: str = "", model_key: str = "",
         else:
             env |= DEPLOYED_CO_ENV
             resolved = "deployed"
+    # a rank alias (locks-r4/locks-r2) overrides ONLY the int4 basis rank; the
+    # rest of the deployed lane is untouched. Applied here so the host banner,
+    # the exported env, and the manifest all agree on the rank actually used.
+    if rank and "LOCKS_RKI4_RANK" in env:
+        env["LOCKS_RKI4_RANK"] = rank
     return {
         "requested": req,
         "resolved": resolved,
@@ -515,6 +520,28 @@ METHODS: Dict[str, Method] = {
         backend="v1", tag="locks-rki4",
         note="the shipped LOCKS plugin (src/locks): rank-8 int-4 page summary, "
              "fixed --budget in tokens/unit (production 2048). tag locks-rki4.",
+    ),
+    # rki4 rank ladder: same shipped LOCKS-Fast plugin, only the int4 page-summary
+    # basis rank differs (8 = flagship, 4/2 = ablations). The rank rides in .env so
+    # resolve_lane_set stamps it into the DEPLOYED lane at BOTH call sites; running
+    # `--method locks-r4` is all that is needed (no --tag/--env incantation).
+    "locks-rki4": Method(
+        "locks-rki4", "locks", family="locks", budget_style="tokens",
+        backend="v1", tag="locks-rki4", env={"LOCKS_RKI4_RANK": "8"},
+        note="LOCKS-Fast flagship: rki4 rank-8 int-4 page summary, fixed "
+             "--budget in tokens/unit. Synonym of `locks`.",
+    ),
+    "locks-r4": Method(
+        "locks-r4", "locks", family="locks", budget_style="tokens",
+        backend="v1", tag="locks-r4", env={"LOCKS_RKI4_RANK": "4"},
+        note="LOCKS-Fast, rki4 rank-4 int-4 page summary (ablation of the "
+             "flagship rank-8 basis). Fixed --budget in tokens/unit.",
+    ),
+    "locks-r2": Method(
+        "locks-r2", "locks", family="locks", budget_style="tokens",
+        backend="v1", tag="locks-r2", env={"LOCKS_RKI4_RANK": "2"},
+        note="LOCKS-Fast, rki4 rank-2 int-4 page summary (ablation of the "
+             "flagship rank-8 basis). Fixed --budget in tokens/unit.",
     ),
     "locks-quad": Method(
         "locks-quad", "locks", family="dynkv", budget_style="coverage",

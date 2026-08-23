@@ -42,7 +42,7 @@ watchdog SIGKILLs pip). Bootstrap the stack on the node first (see
   inside the container by the registry's env block.
 
 sm_120 env-block families (auto-selected by method; see registry):
-- **locksfast** (`locksfast`, `locks-r*`): no `VLLM_ATTENTION_BACKEND`; stub
+- **locks** (`locks`, `locks-rki4`, `locks-r4`, `locks-r2`): no `VLLM_ATTENTION_BACKEND`; stub
   `flash_attn`; materialize the locks general-plugin dist-info. backend **v1**.
 - **fa** (everything else): `VLLM_ATTENTION_BACKEND=FLASH_ATTN` (FA2 on sm_120).
   backend **v1**. Override with `--attn-backend ''` to let vLLM auto-select.
@@ -54,10 +54,10 @@ sm_120 env-block families (auto-selected by method; see registry):
 | `--method`      | what it is                                         | budget axis            | plugin / runner-method | tag        |
 |-----------------|----------------------------------------------------|------------------------|------------------------|------------|
 | `fullkv`        | dense reference (same-engine, every table needs it)| none (`dense`)         | fullkv                 | `fullkv`   |
-| `locksfast`     | **LOCKS flagship (paper)**: rki4 fixed-budget, full-resident, nrm combine | `--budget` (grid)      | locks (`locksfast`)    | `locks-fast` |
-| `locks-rki4`   | LOCKS-Fast, rki4 rank-8 int4 (fixed budget)                | `--budget` (grid)      | locks (`locksfast`)    | `locks-rki4` |
-| `locks-r4`      | LOCKS-Fast, pure rank-4 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r4` |
-| `locks-r2`      | LOCKS-Fast, pure rank-2 anchor (no moment)         | `--budget` (grid)      | locks (`locksfast`)    | `locks-r2` |
+| `locks`         | **LOCKS-Fast flagship (paper)**: rki4 rank-8 int4, fixed budget, full-resident, nrm combine | `--budget` (grid) | locks                  | `locks-rki4` |
+| `locks-rki4`    | explicit synonym of `locks` (rki4 rank-8 int4, fixed budget) | `--budget` (grid)      | locks                  | `locks-rki4` |
+| `locks-r4`      | rki4 rank-4 int4 ablation (fixed budget)           | `--budget` (grid)      | locks                  | `locks-r4` |
+| `locks-r2`      | rki4 rank-2 int4 ablation (fixed budget)           | `--budget` (grid)      | locks                  | `locks-r2` |
 | `lse`           | exact log-sum-exp oracle, nrm GQA combine          | `--budget` (grid)      | lse                    | `lse-nrm`  |
 | `quest`         | Quest page-max bound selection                     | `--budget` (grid)      | quest                  | `quest`    |
 | `rkv`           | R-KV redundancy + importance eviction              | `--budget` (grid)      | rkv                    | `rkv`      |
@@ -97,10 +97,10 @@ python benchmarks/run.py --method fullkv --bench math500 --gpu 0
 #   (match a coverage table's engine with --backend v0.)
 
 # ---- LOCKS-Fast (fixed budget; sweep --budget over {64,128,256,512,1024,2048}) ----
-python benchmarks/run.py --method locks-rki4 --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
-python benchmarks/run.py --method locks-r4    --bench ruler --length 16384 --subset all --budget 128 --fraction 0.1 --gpu 1
-python benchmarks/run.py --method locks-r2    --bench aime26 --budget 512 --gpu 1
-python benchmarks/run.py --method locksfast   --bench math500 --budget 256 --gpu 1
+python benchmarks/run.py --method locks      --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
+python benchmarks/run.py --method locks-r4   --bench ruler --length 16384 --subset all --budget 128 --fraction 0.1 --gpu 1
+python benchmarks/run.py --method locks-r2   --bench aime26 --budget 512 --gpu 1
+python benchmarks/run.py --method locks-rki4 --bench math500 --budget 256 --gpu 1
 
 
 # ---- exact-LSE oracle (fixed budget) ----

@@ -11,13 +11,13 @@ contained.
 
 Examples
 --------
-  # LOCKS-Fast rank ladder, LongBench-v1 hotpotqa @ 256 tokens/unit, GPU 0
-  python benchmarks/run.py --method locks-rki4 --bench longbenchv1 \
+  # LOCKS-Fast flagship (rki4 rank-8, fixed budget), LongBench-v1 hotpotqa, GPU 0
+  python benchmarks/run.py --method locks --bench longbenchv1 \
       --subset hotpotqa --budget 256 --gpu 0
 
-  # LOCKS flagship (adaptive coverage), LongBench-v1 @ cr0.95, GPU 1
-  python benchmarks/run.py --method locks-quad --bench longbenchv1 \
-      --subset qasper --cr 0.95 --tag quad5 --gpu 1
+  # rki4 rank ablation (rank 4 / rank 2 -- just switch the method), GPU 1
+  python benchmarks/run.py --method locks-r4 --bench longbenchv1 \
+      --subset qasper --budget 256 --gpu 1
 
   # exact-LSE oracle, RULER 16K all tasks @ 128, 10% of records
   python benchmarks/run.py --method lse --bench ruler \
@@ -395,15 +395,20 @@ def main() -> int:
     lane = None
     if method.runner_method == "locks":
         req = ""
+        rank = method.env.get("LOCKS_RKI4_RANK", "")  # alias default; --env wins
         for kv in args.env:                    # an explicit --env still decides
-            if kv.split("=", 1)[0] in ("LOCKS_DEPLOYED", "LOCKS_LANES"):
+            k = kv.split("=", 1)[0]
+            if k in ("LOCKS_DEPLOYED", "LOCKS_LANES"):
                 req = kv.split("=", 1)[1]
+            elif k == "LOCKS_RKI4_RANK":
+                rank = kv.split("=", 1)[1]
         model_key = args.model or bench.model
         lane = R.resolve_lane_set(
             requested=req, model_key=model_key,
             hf_id=args.hf_id or _sub_root(R.MODELS[model_key]["hf_id"], root),
             max_num_seqs=R.effective_max_num_seqs(bench, args.max_num_seqs),
-            ctx_ceiling=R.bench_ctx_ceiling(bench, args.length), root=root)
+            ctx_ceiling=R.bench_ctx_ceiling(bench, args.length), rank=rank,
+            root=root)
 
     env_block = build_env_block(method, root, args.attn_backend or None,
                                 args.env, lane)
