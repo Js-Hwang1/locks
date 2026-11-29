@@ -55,13 +55,18 @@ benchmark and writes metrics to `results/<model>/<tag>/`:
 # FullKV reference
 python benchmarks/run.py --method fullkv --bench ruler --length 16384 --model llama3.1-8B
 
-# LOCKS at a fixed per-(layer,KV-head) page budget
-python benchmarks/run.py --method locks --bench ruler --length 16384 \
+# LOCKS r4i4 at a fixed per-(layer, KV-head) token budget
+python benchmarks/run.py --method locks-r4 --bench ruler --length 16384 \
     --budget 2048 --model llama3.1-8B
 
 # a baseline (Quest / ShadowKV / RocketKV / R-KV / TriAttention / ...)
 python benchmarks/run.py --method quest --bench longbenchv1 --budget 2048 --model llama3.1-8B
 ```
+
+Use `--method locks-r4` for the paper's r4i4 results; `--method locks` and
+`--method locks-rki4` select r8i4. See the
+[reproduction guide](benchmarks/REPRODUCE.md) for benchmark commands, including
+AIME26 at `--budget 512`.
 
 Benches: `ruler`, `longbenchv1`, `reasoning` (MATH-500 / AIME), `infinitebench`,
 `swebench` (**scaffold**: single-shot patch generation + oracle retrieval; emits a
@@ -86,12 +91,13 @@ pip install locks-kv          # import name: locks
 # fixed page budget. budget_pages counts SELECTED pages only, EXCLUDING the
 # always-attended sink + recent, so 126 + 1 sink + 1 recent = 128 pages =
 # 2048 tokens (the paper's b at page size 16).
-export LOCKS_CONFIG='{"variant":"fast","budget_pages":126,"sink_pages":1,"window_pages":1}'
+export LOCKS_CONFIG='{"variant":"fast","r8_rank":4,"budget_pages":126,"sink_pages":1,"window_pages":1}'
 vllm serve meta-llama/Llama-3.1-8B-Instruct
 ```
 
 See **[`locks-kv`](https://github.com/Js-Hwang1/locks-kv)** for the packaged
-plugin, config reference, and the headline result tables.
+plugin and configuration reference. Benchmark evaluation and reproduction
+instructions are in [this repository](benchmarks/REPRODUCE.md).
 
 ## License
 

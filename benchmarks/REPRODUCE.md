@@ -54,15 +54,20 @@ sm_120 env-block families (auto-selected by method; see registry):
 | `--method`      | what it is                                         | budget axis            | plugin / runner-method | tag        |
 |-----------------|----------------------------------------------------|------------------------|------------------------|------------|
 | `fullkv`        | dense reference (same-engine, every table needs it)| none (`dense`)         | fullkv                 | `fullkv`   |
-| `locks`         | **LOCKS-Fast flagship (paper)**: rki4 rank-8 int4, fixed budget, full-resident, nrm combine | `--budget` (grid) | locks                  | `locks-rki4` |
-| `locks-rki4`    | explicit synonym of `locks` (rki4 rank-8 int4, fixed budget) | `--budget` (grid)      | locks                  | `locks-rki4` |
-| `locks-r4`      | rki4 rank-4 int4 ablation (fixed budget)           | `--budget` (grid)      | locks                  | `locks-r4` |
-| `locks-r2`      | rki4 rank-2 int4 ablation (fixed budget)           | `--budget` (grid)      | locks                  | `locks-r2` |
+| `locks-r4`      | **LOCKS r4i4**: rank-4 int4, fixed budget; used for the r4i4 paper results | `--budget` (grid) | locks                  | `locks-r4` |
+| `locks`         | LOCKS r8i4: rank-8 int4, fixed budget, full-resident, nrm combine | `--budget` (grid) | locks                  | `locks-rki4` |
+| `locks-rki4`    | explicit synonym of `locks` (r8i4, fixed budget) | `--budget` (grid)      | locks                  | `locks-rki4` |
+| `locks-r2`      | LOCKS r2i4: rank-2 int4, fixed budget              | `--budget` (grid)      | locks                  | `locks-r2` |
 | `lse`           | exact log-sum-exp oracle, nrm GQA combine          | `--budget` (grid)      | lse                    | `lse-nrm`  |
 | `quest`         | Quest page-max bound selection                     | `--budget` (grid)      | quest                  | `quest`    |
 | `rkv`           | R-KV redundancy + importance eviction              | `--budget` (grid)      | rkv                    | `rkv`      |
 
 Budget grid (tokens per (layer, KV-head)): **{64, 128, 256, 512, 1024, 2048}**.
+
+Use `--method locks-r4` for the paper's r4i4 results. This sets
+`LOCKS_RKI4_RANK=4`; `--method locks` and `--method locks-rki4` select rank 8.
+The AIME26 command below uses r4i4 at `b=512` with Qwen3-4B and avg@4,
+matching the configuration of the paper's reported 64.2% result.
 
 
 ## Benchmarks
@@ -96,11 +101,11 @@ python benchmarks/run.py --method fullkv --bench aime26 --gpu 0
 python benchmarks/run.py --method fullkv --bench math500 --gpu 0
 #   (match a coverage table's engine with --backend v0.)
 
-# ---- LOCKS-Fast (fixed budget; sweep --budget over {64,128,256,512,1024,2048}) ----
-python benchmarks/run.py --method locks      --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
+# ---- LOCKS r4i4 (fixed budget; sweep --budget over {64,128,256,512,1024,2048}) ----
+python benchmarks/run.py --method locks-r4   --bench longbenchv1 --subset hotpotqa --budget 256 --gpu 1
 python benchmarks/run.py --method locks-r4   --bench ruler --length 16384 --subset all --budget 128 --fraction 0.1 --gpu 1
-python benchmarks/run.py --method locks-r2   --bench aime26 --budget 512 --gpu 1
-python benchmarks/run.py --method locks-rki4 --bench math500 --budget 256 --gpu 1
+python benchmarks/run.py --method locks-r4   --bench aime26 --budget 512 --model qwen3-4B --avg-k 4 --gpu 1
+python benchmarks/run.py --method locks-r4   --bench math500 --budget 256 --gpu 1
 
 
 # ---- exact-LSE oracle (fixed budget) ----
@@ -116,7 +121,7 @@ Sweep a full budget grid for one (method, bench) across GPUs, e.g.:
 
 ```bash
 i=0; for b in 64 128 256 512 1024 2048; do
-  python benchmarks/run.py --method locks-rki4 --bench longbenchv1 \
+  python benchmarks/run.py --method locks-r4 --bench longbenchv1 \
     --subset hotpotqa --budget $b --gpu $((i%8)) &   # one GPU per budget
   i=$((i+1)); done; wait
 ```
