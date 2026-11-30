@@ -49,7 +49,7 @@ from .rki4_state import IBITS, QMAX, QMIN, RNK, Rki4State
 
 from .. import quant as _kvq   # KV-quant study seam; _kvq.KVQ None = inert
 
-from .rki4_state import MUC as _MUC  # doc 25: default-on at RNK<8
+from .rki4_state import MUC as _MUC  # enabled for supported rank<8 AOS configurations
 
 # build_summary's eigh chunk: cusolver batched syev fails above ~16k matrices.
 # LOCKS_EIGH_CHUNK overrides the chunk for the TTFT chunk-size lever.  This is
@@ -69,7 +69,7 @@ _EIGH_CHUNK = int(os.environ.get("LOCKS_EIGH_CHUNK", "8192"))
 # (recall/mass identical to <=1e-4; page-LSE within the int4/int8 quant floor).
 # Off by default because the swap is value-equivalent but NOT bitwise (the
 # top-8 eigenbasis differs by a harmless sign/rotation), so existing
-# G2-bitwise regression checks stay on cusolver. See ours_doc/TTFT_16K_KERNEL.md.
+# G2-bitwise regression checks stay on cusolver.
 _RKI4_EIGH = os.environ.get("LOCKS_RKI4_EIGH", "cusolver").strip().lower()
 
 # LOCKS_BUILD_TIME=1: cumulative build-eigh profiler (mirrors the score
@@ -78,15 +78,10 @@ _EIGH_MS = 0.0
 _EIGH_N = 0
 _EIGH_GRAMS = 0
 
-# LOCKS_TAIL_GRAPH (2026-07-19): CUDA-graph the bs=1 page-crossing tail
-# refresh -- two captured graphs around the (non-capturable) cusolver eigh,
-# replayed with static buffers (rki4_tailgraph).  graphprof measured the
-# eager chain at 3.6-4.0 ms inter-graph wall every 16th step (~176 launches,
-# 2.7-3.1 ms GPU-idle); the standalone prototype (scratch_qgemv/
-# refresh_probe.py) cut host-blocking 2118 -> 326 us with the slab bytes
-# BITWISE equal (same ATen kernels, replayed).  Kill switch: unset/0.  Any
-# guard miss (n_req != 1, capture failure, profiling pass) falls back to the
-# eager path below.
+# LOCKS_TAIL_GRAPH captures the page-crossing refresh around the
+# non-capturable cuSOLVER eigensolve and replays it with static buffers.
+# The eager path is used when the graph's guards are not met, including
+# unsupported batch sizes, capture failures, and profiling passes.
 _TAIL_GRAPH = os.environ.get("LOCKS_TAIL_GRAPH", "0") == "1"
 # C' (RNK==2 only): relay the c8 token axis so the score kernel's per-lane token
 # pair is adjacent (one 4-byte load). MUST match the kernel's -DLOCKS_C8RELAY.
@@ -102,7 +97,7 @@ def _eigh_chunked(Gf: torch.Tensor):
     torch.linalg.eigh (same routine, S2/U max|d|=0 gate), but the ~2.4 GiB
     workspace is mapped once and reused, removing the per-build cuMem* churn
     that dominates the summary-build TTFT cost, and the call omits the info
-    read-back that host-syncs ATen's eigh. See ours_doc/SYEVD_PERSISTENT."""
+    read-back that host-synchronizes ATen's eigh."""
     _bp = os.environ.get("LOCKS_BUILD_TIME") == "1"
     if _bp:
         global _EIGH_MS, _EIGH_N, _EIGH_GRAMS
@@ -222,7 +217,7 @@ def _write_post(st: Rki4State, mu, dc, S2, U, tag_new, lidx, bidx) -> None:
     st.pp_c8[lidx, bidx] = c8q
     st.pp_cs[lidx, bidx] = csc.to(torch.bfloat16)
     if _MUC and st.G == 8:
-        # MUC (doc 25): store mu even/odd-d packed (the mma B-fragment order,
+        # MUC: store mu even/odd-d packed (the mma B-fragment order,
         # matching the q8e/q8o A staging); values unchanged, order only.
         # G==8 GATE (MUC_G4_RANK_BUG_2026-07-25): the even/odd layout is what
         # the G8 USE_MMA path consumes under #ifdef RKI4_MMA_MUC; the G4
@@ -234,7 +229,7 @@ def _write_post(st: Rki4State, mu, dc, S2, U, tag_new, lidx, bidx) -> None:
     st.pp_mu8[lidx, bidx] = muq.to(torch.int8)
     st.pp_mus[lidx, bidx] = msc.to(torch.bfloat16)
     if getattr(st, "pp_nrmC", None) is not None:
-        # SCREEN radius norm (doc 26): max_t cs_t * ||c8[t,:]||_1, rounded UP
+        # SCREEN radius norm: max_t cs_t * ||c8[t,:]||_1, rounded UP
         # (the 1+2^-7 pre-scale dominates bf16 round-to-nearest) so the
         # stored radius NEVER under-covers. Zero-cost when records absent.
         nrmC = (Cq.abs().sum(-1) * csc).amax(-1) * (1.0 + 2.0 ** -7)
@@ -297,10 +292,6 @@ def rki4_build_tail(st: Rki4State, K_layers, block_table: torch.Tensor,
     if blocks.numel() == 0:
         return 0
     n = blocks.shape[0]
-    # (LOCKS_TAIL_BATCH, the TP4 Round C index_select-batched gather, was
-    # removed 2026-07-21, cleanup Wave 3a: pair-refuted at -0.020 ms vs the
-    # 0.05 falsifier because the removed host launches were already hidden;
-    # SELECT_KERNEL_CAMPAIGN.md section 12 + ours_doc/REFUTED_ARMS_INDEX.md.)
     Kp_raw = torch.stack([K[blocks] for K in K_layers])      # (L,n,page,n_kv,d)
     lidx, bidx = _scatter_index(L, 0, blocks)
     _rki4_write(st, Kp_raw.reshape(L * n, st.page, st.n_kv, st.d), lidx, bidx)

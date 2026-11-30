@@ -10,7 +10,7 @@ vLLM paged cache directly (no gather):
   * The P·V product runs as an fp16 tl.dot with fp32 accumulate (tensor
     cores; p ∈ [0,1] is exact-range in fp16, v bf16→fp16 is exact below
     65504) — the fp32 ieee dot on CUDA cores was the 3x-off-roofline
-    bottleneck (HANDOFF_V2 §3.1).
+    bottleneck.
   * Flash-decode style split-K over the selected pages in CONTIGUOUS chunks:
     pages-per-split PPS = max(MIN_PPS, ceil(cnt / SPLIT)) is derived on
     device from page_cnt, so small selections use fewer, fatter programs

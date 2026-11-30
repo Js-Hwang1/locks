@@ -19,12 +19,12 @@ Stage A selected, reading the vLLM paged cache directly (no gather):
   * seq_len masks the trailing partial page (logical page index from page_table
     gives the token positions; block_table gives the physical page).
 
-The V SOURCE is injected (LOCKS_DESIGN.md 8.1). K always comes from the resident
+The V SOURCE is injected. K always comes from the resident
 paged cache; V is loaded through a compile-time-specialized path selected by the
 ``V_SRC`` constexpr the ``VSource`` carries:
 
   * fast  -> ResidentVSource: V_SRC=0, the engine V half of kv_cache.
-  * mem-v -> TierVSource (later agent): V_SRC=1, hot buffer | staged | pinned.
+  * mem-v -> TierVSource: V_SRC=1, hot buffer | staged | pinned.
 
 So this kernel takes ``(v_ptr, v strides, V_SRC)`` and nothing else about
 offload, and the call site (backend/attn.py) only swaps which VSource it builds
@@ -47,7 +47,7 @@ _DECODE_NS = int(os.environ.get("LOCKS_DECODE_NS", "3"))
 
 
 # --------------------------------------------------------------------------- #
-# V-source seam (LOCKS_DESIGN.md 8.1)                                          #
+# V-source seam                                          #
 # --------------------------------------------------------------------------- #
 class VSource(Protocol):
     """Injected V provider. ``SRC_ID`` is a compile-time source id; ``args()``
@@ -104,7 +104,7 @@ def _adaptive_split(max_reqs: int, max_pages: int, budget: float,
                     hard_cap: int) -> int:
     """Allocation-time split-K factor.
 
-    MEASURED (scratch_2x/decode_sweep + pipe_opt, H200): the fixed split=128 the
+    Measured on H200: the fixed split=128 the
     partials were sized at OVER-splits the low-batch decode -- the merge walks
     every allocated split slot and the split kernel launches a CTA per slot, so
     at bs1/bs4 with a small selection (few active pages) the wasted slots
@@ -164,7 +164,7 @@ def _pps_min(n_req: int, n_kv: int = 8) -> int:
     partial-store fixed cost. Graph-safe: n_req is a capture-bucket constant.
 
     H200 (sm_90) values re-swept in P2 (2026-07-10, graph-replay
-    min-of-windows, 2048-token budget, n_kv=8 G=4, scratch_p2/results/
+    min-of-windows, 2048-token budget, n_kv=8 G=4
     {16k_bs1,128k_bs1,128k_bs6,16k_bs51}.json): bs1 wants pps 2 (Triton
     split+merge chain 10.29 us vs 10.75 @pps4 at 16K, pps1 statistically
     tied); mid batch wants pps 8 (128K/bs6 chain 27.95 vs 35.54 @pps16);
@@ -184,19 +184,15 @@ def _pps_min(n_req: int, n_kv: int = 8) -> int:
     from .. import arch as _arch
     if _arch.is_blackwell_sm120():
         return 4 if n_req == 1 else 16
-    # LANDED 2026-07-17 (user-approved, knife-edge ruling; SELECT_KERNEL_
-    # CAMPAIGN.md section 10): rank-local n_kv==1 (GLM TP>=4) mid-batch is
-    # GRID-STARVED at the shipped floors -- (n_req,1,SPLIT) with pps16 leaves
-    # ~9 active splits/req = 144 CTAs on 132 SMs. Swept 16/8/4/2 at 32K-b16 on
-    # h200x4-02 AND h200x8-03 (matched pairs -8.2%/-7.9%, knee at 4); page-
-    # ranking gate (LOCKS_DUMP_PTAB) exact; b64 REFUTED (<2%, 512 base CTAs
-    # already fill) so the row is bounded to n_req<=16.
+    # With one KV head per tensor-parallel rank and 5-16 requests, a
+    # smaller pages-per-split floor supplies enough CTAs to avoid grid
+    # starvation. Larger batches already provide sufficient parallelism.
     if n_kv == 1 and 4 < n_req <= 16:
         global _PPS_TP_ANNOUNCED
         if not _PPS_TP_ANNOUNCED:
             _PPS_TP_ANNOUNCED = True
             print(f"[locks] decode pps_min=4 (rank-local n_kv=1, n_req={n_req}; "
-                  "TP grid-starvation row, landed 2026-07-17)", flush=True)
+                  "TP grid-starvation configuration)", flush=True)
         return 4
     if n_req == 1:
         return 2

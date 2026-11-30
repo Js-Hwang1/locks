@@ -4,7 +4,7 @@ R-KV (Cai et al. 2025, arXiv:2505.24133): redundancy-aware fixed-budget STREAMIN
 KV compression. Physical cache is clamped to ``budget + buffer``; when full it is
 compacted back to ``budget`` (their vLLM fork's buffered cadence, VLLM_V1_R_KV_BUFFER
 default 64). Selection = importance (pooled obs-window attention) minus a redundancy
-penalty (key cosine). See ours_doc/RKV_SPEC.md.
+penalty (key cosine).
 
 Env vars (read ONLY by :meth:`RKVConfig.from_env`):
   KVCOMP_RKV_BUDGET=128        total kept KV per (kv-head) after compaction.

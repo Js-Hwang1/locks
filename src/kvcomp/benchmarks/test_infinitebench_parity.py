@@ -1,8 +1,7 @@
 """CPU-only parity test: our vendored InfiniteBench vs OpenBMB/InfiniteBench.
 
-Locks down the behaviour verified in the 2026-07-22 audit
-(``ours_doc/INFINITEBENCH_VALIDITY_2026-07-22.md``) so it cannot silently
-regress. NO GPU, NO network, NO model weights, NO ``datasets`` import.
+Checks prompts and scoring against fixed upstream reference values.
+Requires no GPU, network, model weights, or ``datasets`` import.
 
 The upstream reference values embedded below were transcribed from
 ``OpenBMB/InfiniteBench@main`` on 2026-07-22:

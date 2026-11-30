@@ -9,24 +9,9 @@ its cover window.  Everything else -- prefill, mixed steps, metadata-less
 capture passes -- takes the stock fused ``F.linear`` plus vLLM's in-place
 rotary inside the op body.
 
-UNION KERNEL RETIRED (2026-07-22, BATCHED_CO_DESIGN 2.7).  This file used to
-also carry a fat ``coqkv_kernel`` that ran [kv-GEMV || rki4 score] in one
-launch by compiling ``rki4_score_cuda._SRC`` with ``-DRKI4_DEVICE_BODY``.  It
-is gone, for two independent reasons:
-
-  * it was NOT LAUNCHED in the deployed set -- with ``LOCKS_QFIRST_FIXC=1``
-    the score routes through the deployed TU and the union kernel never ran
-    (MODEL_AGNOSTIC_QFIRST 7.3), which is also why FIX-C's own banner calls
-    itself "union-kernel retirement";
-  * generalizing it to nt > 1 would lose on registers, and the repo refuted
-    that exact mechanism PRE-BUILD: "score occupancy cliff: fused union
-    reg-bound at 4 CTA/SM vs score's 8" (REFUTED_ARMS_INDEX.md:128, arm M2).
-
-Deleting it is itself the coherence win the unification is for: one lane, one
-kernel per stage, ``nt = 1`` special-cased nowhere.  ``LOCKS_QFIRST_CO=1``
-without ``LOCKS_QFIRST_FIXC=1`` is now a loud boot failure (register.py) --
-it used to be the only configuration that launched the union kernel, and a
-silent no-op is exactly what this work removes.
+This path requires both LOCKS_QFIRST_CO=1 and LOCKS_QFIRST_FIXC=1.
+The registration code rejects an incomplete configuration rather than
+leaving an enabled optimization inactive.
 """
 from __future__ import annotations
 
@@ -48,7 +33,7 @@ except Exception:  # noqa: BLE001
 def ensure_co_op() -> None:
     """Register torch.ops.locks_co.qkv (opaque, PURE, single output).
 
-    UNIFIED nt >= 1 (2026-07-22, ours_doc/BATCHED_CO_DESIGN).  The predicate
+    Supports nt >= 1.  The predicate
     contains NO SHAPE.  It is::
 
         attn_metadata is live  AND  max_query_len == 1  AND  the select

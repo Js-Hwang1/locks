@@ -6,8 +6,7 @@ config + the CUDA-vs-Triton latch are process singletons -> a fresh process is
 the only clean way to switch them).  Greedy + ignore_eos + fixed RULER-16K
 prompts => deterministic; the dumped ``token_ids`` are what the tests diff.
 
-Adapted from ``scratch_r8g/run_r8.py`` (same engine caps for the r8-mirror OOM):
-adds ``--use-cuda {0,1}`` (the hand-CUDA Hopper kernels vs the Triton reference)
+Uses ``--use-cuda {0,1}`` (the hand-CUDA Hopper kernels vs the Triton reference)
 so a matched-mns CUDA-vs-Triton run pair is a bitwise regression net.
 
   --mode fullkv : LOCKS_DISABLE=1 -> stock FlashAttention (reference line).

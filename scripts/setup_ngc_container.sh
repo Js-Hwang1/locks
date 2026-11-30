@@ -1,10 +1,9 @@
 #!/bin/bash
 # Rebuild the NGC container image + kvcomp-pydeps overlay that container_exec.sh
-# requires. RECONSTRUCTED 2026-07-28 after the cluster update/outage wiped
-# env/container/*.sif + *.ext3 off scratch (no backup survived). Run ON A
-# COMPUTE NODE (the Lustre login-node watchdog SIGKILLs large scratch writes).
+# requires. Run on a compute node where large container-image writes are
+# permitted by the cluster's filesystem policy.
 #
-#   ssh <compute-node> "bash /lustre/.../OPT/scripts/setup_ngc_container.sh"
+#   ssh <compute-node> "bash /path/to/locks/scripts/setup_ngc_container.sh"
 #
 # Produces:
 #   env/container/ngc-pytorch-25.08-py3.sif      (public NGC base, anon pull)

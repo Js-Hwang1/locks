@@ -11,12 +11,12 @@ contained.
 
 Examples
 --------
-  # LOCKS-Fast flagship (rki4 rank-8, fixed budget), LongBench-v1 hotpotqa, GPU 0
-  python benchmarks/run.py --method locks --bench longbenchv1 \
+  # LOCKS r4i4 (rank-4 int4, fixed budget), LongBench-v1 hotpotqa, GPU 0
+  python benchmarks/run.py --method locks-r4 --bench longbenchv1 \
       --subset hotpotqa --budget 256 --gpu 0
 
-  # rki4 rank ablation (rank 4 / rank 2 -- just switch the method), GPU 1
-  python benchmarks/run.py --method locks-r4 --bench longbenchv1 \
+  # LOCKS r2i4 (rank-2 int4, fixed budget), GPU 1
+  python benchmarks/run.py --method locks-r2 --bench longbenchv1 \
       --subset qasper --budget 256 --gpu 1
 
   # exact-LSE oracle, RULER 16K all tasks @ 128, 10% of records
@@ -209,11 +209,7 @@ def build_runner_cmd(method: R.Method, bench: R.Bench, args, root: str) -> list[
 # --------------------------------------------------------------------------
 # POST-RUN CORRECTNESS GATE
 # --------------------------------------------------------------------------
-# Running a cell is not the same as running a VALID cell. Before this gate,
-# run.py returned the subprocess exit code, so a cell whose decode rows were
-# 87% sparse / 13% silently served as FullKV exited 0 and landed on disk
-# looking fine. That is exactly how ~1,350 locks cells and 5 lse cells became
-# contaminated. A cell is VALID only if:
+# A successful subprocess exit is insufficient. A cell is valid only if:
 #   * metrics.json exists (rc==0 alone proves nothing), AND
 #   * for a sparse method, its activation block reports frac == 1.0 with
 #     dense_decode_rows == 0 and VALID true, AND
@@ -221,24 +217,13 @@ def build_runner_cmd(method: R.Method, bench: R.Bench, args, root: str) -> list[
 #     0-1 run FullKV and inflate the arm toward the dense line).
 # Dense references (fullkv) legitimately have no activation block; absence
 # there is expected and is NOT treated as a failure.
-# These keys are read from MANIFESTS ON DISK, so renaming one here silently
-# de-references every manifest already written -- and a gate that cannot find
-# the block PASSES the cell. The 2026-07-22 amass->locks rename was therefore
-# applied to the DATA as well (133 manifests migrated, values untouched), so a
-# single spelling is correct and no compat entry is needed. If a key is ever
-# renamed again, migrate the manifests in the same change.
+# These keys are persisted in manifests. A key rename must also migrate
+# existing manifests so the activation checks continue to find their data.
 _ACT_KEYS = ("locks_activation", "lse_activation", "quest_activation",
              "shadowkv_activation", "rocketkv_activation", "rkv_activation", "triattention_activation", "lazyeviction_activation")
 
-# Methods that MUST prove they ran sparse. For these a MISSING activation block
-# is a FAILURE, not a pass. Several ports (chunkkv, rkv, hardkv,
-# triattention, snapkv) carried the same max_query_len batch fallback that
-# silently served decode rows as FullKV, and they stamp no accounting at all
-# (shadowkv, rocketkv and kvzip were fixed 2026-07-22: batch-split + activation
-# block; kvzip additionally had a SILENT full-attention path inside its decode
-# for "no kept-set active", now the itemized `no_kept_set` gate) -- so "no block" used to mean "assumed clean", which is the
-# exact inversion that let contaminated cells be reported as results.
-# Absence of evidence is not evidence of sparsity.
+# Sparse methods must provide an activation block. Missing accounting fails
+# validation rather than treating a possible dense fallback as a sparse run.
 _DENSE_METHODS = frozenset({"fullkv"})
 
 
@@ -345,10 +330,8 @@ def main() -> int:
                          "whose window is smaller than the bench default, e.g. "
                          "EXAONE-32K vs aime26's 38912)")
     ap.add_argument("--avg-k", type=int, default=0,
-                    help="override the bench avg@k (appended AFTER the bench "
-                         "extra_args -> argparse last-wins; user ruling "
-                         "2026-07-27: aime26 LOCKS grid runs avg@1 seed0, "
-                         "flagship FullKV anchors stay avg@4)")
+                    help="override the benchmark's samples per question "
+                         "(avg@k); AIME26 defaults to avg@4 for all methods")
     ap.add_argument("--block-size", type=int, default=0,
                     help="override the engine KV block_size = LOCKS page size "
                          "(appended AFTER the bench extra_args -> argparse "
@@ -386,7 +369,7 @@ def main() -> int:
     bench = R.resolve_bench(args.bench)
     if method.stub:
         raise SystemExit(
-            f"method {method.key!r} is a STUB (parent porting the backend): "
+            f"method {method.key!r} has no runnable backend yet: "
             f"{method.note}\nNot yet dispatchable through run.py.")
 
     # DEPLOYED KERNEL SET (locks only -- these flags are ours, and leaking one

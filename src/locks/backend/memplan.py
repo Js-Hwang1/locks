@@ -1,21 +1,9 @@
 """memplan -- boot-time VRAM plan for the mem variants (AC-M1).
 
-THE BUG THIS FIXES (measured, benchmarks/efficiency_v2/logs/
-nsys_H200_AMM_ctx16384_p16_b1.log:137-166): vLLM sizes ``num_gpu_blocks`` from
-the free memory left at ``gpu_memory_utilization`` DURING ITS PROFILING RUN,
-which happens BEFORE any LOCKS allocation exists (Tier + QuadState are lazily
-built at first build()).  With the mem-kv K-only spec the page halves, so NB
-DOUBLES (111,445 blocks = 108.8 GiB at 16K/util 0.9) and the engine cache eats
-the whole budget; the tier (hot+staging ~8 GiB) then squeezes in above the
-utilization target and the NB-keyed QuadState (~9 GiB at that NB) OOMs.  The
-downstream casualty is CUDA-graph capture: the OOM leaves ``st=None``, the mem
-forward falls to the dense prefill path under FULL capture, and its ``.item()``
-invalidates the graph (cudaErrorStreamCaptureInvalidated at
-torch/cuda/graphs.py capture_end).
-
-THE FIX (LOCKS_KERNEL_REDESIGN.md v2, 3.4 "assert_capacity is restated" +
-3.6.4 + AC-M1): make vLLM's profiling-based sizing SEE the LOCKS plan.  We
-patch ``Worker.determine_available_memory`` to return
+vLLM sizes its KV pool before the lazily allocated LOCKS summaries and
+offload buffers exist. Reserve those allocations when computing the
+available-memory budget by patching ``Worker.determine_available_memory``
+to return
 
     avail' = (avail - fixed_bytes) / (1 + f)
 
@@ -129,7 +117,7 @@ def build_plan(vllm_config, cfg: LocksConfig) -> MemPlan:
         eff_budget = cfg.budget if cfg.budget is not None else 0.15
         # MUST mirror Tier.from_config exactly (same function, same args) or
         # the plan diverges from the Residency alloc.  At n_seqs > 1 this is
-        # the R2-exact per-sequence attended-set sizing (see the batch note in
+        # the attended-set per-sequence attended-set sizing (see the batch note in
         # recommend_hot_slots; kill LOCKS_MEM_BATCH_HOT=0) -- the fix for the
         # 2026-07-20 batch boot failures (hot=81.29 GiB at 32K/bs32 -> NB~0 ->
         # "No available memory for the cache blocks").

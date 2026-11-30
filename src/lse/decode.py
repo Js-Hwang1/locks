@@ -5,7 +5,7 @@ sequence, score each page of `page` tokens by its log-sum-exp, force the sink
 page + recent page (counted in the budget), pick the top pages of the rest by
 LSE, and attend EXACTLY over the union of kept pages (masked softmax @ V). This is
 the exact selection objective LOCKS approximates -- O(context) per step, the
-accuracy ceiling, not a fast method. See ours_doc/LSE_SPEC.md.
+accuracy ceiling, not a fast method.
 """
 from __future__ import annotations
 

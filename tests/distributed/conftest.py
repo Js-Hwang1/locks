@@ -60,7 +60,7 @@ def results_dir(tp):
 @pytest.fixture(scope="session")
 def prompt_file(results_dir):
     """Shared RULER prompts, built ONCE (CPU only). Identical inputs for every
-    compared config -- a hard CLAUDE requirement."""
+    compared configuration."""
     if not os.environ.get("KVCOMP_INSIDE_CONTAINER"):
         pytest.skip("TP gates need the NGC container (run tests/distributed/run_tp.sh)")
     length = int(os.environ.get("LOCKS_TP_LENGTH", "8192"))

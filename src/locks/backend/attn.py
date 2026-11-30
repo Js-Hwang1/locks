@@ -10,8 +10,8 @@ FAST variant (this file): pure decode does
     sparse_paged_decode_batched(...,     -> out                          (Stage B)
         vsource=ResidentVSource(kv_cache))
 K is read from the resident cache; V through the ResidentVSource seam (the engine
-V half). The mem variants swap ONLY the VSource (a later agent) -- this call site
-does not change. Non-fast variants delegate to stock FA here until the tier lands.
+V half). Offloaded variants use the tier-specific value source and staging
+paths.
 """
 from __future__ import annotations
 

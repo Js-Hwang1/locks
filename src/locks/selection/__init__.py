@@ -1,6 +1,6 @@
 """Stage A -- decode-time page selection (SHARED by LOCKS-fast and LOCKS-mem).
 
-ONE score, ONE path: **rki4** (rank-8 int-4 basis).  A query-INDEPENDENT
+ONE score, ONE path: **rki4** (configurable-rank int4 basis).  A query-INDEPENDENT
 low-rank page summary (mu / V / C from the page-gram eigh, built on
 page-finalize with content-tag invalidation) scores every page DIRECTLY, and a
 static top-b keeps the highest-scoring pages per kv-head (kv-union = group max),
@@ -17,8 +17,6 @@ All persistent state lives in :class:`Rki4State` (allocated once from engine
 maxima).  Scoring and selection are fixed-shape, host-sync-free and
 allocation-free (full-CUDA-graph safe); the build runs off the hot path.
 
-The quad / clse / r8 score variants were DELETED 2026-07-22 (user directive:
-one maintained mainline, no dead code behind flags).
 """
 from __future__ import annotations
 

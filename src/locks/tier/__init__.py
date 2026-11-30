@@ -5,9 +5,7 @@ small hot buffer + a bounded staging pool stay resident. Per decode step, the
 selected pages' V is gathered from the tier into the hot buffer and served to
 Stage B.
 
-Structured as a clean state machine with WRITTEN INVARIANTS (LOCKS_DESIGN.md
-§8.3) — the prototype's tangled ``dram_tier.py`` lifecycle is being rewritten
-here to satisfy them (and fix the two known mem bugs):
+The state machine maintains these invariants:
 
   I1  no lost V     — every complete written page is staged OR flushed
   I2  hot==residency— hot[slot] holds slot2page[slot]'s V

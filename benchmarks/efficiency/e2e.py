@@ -187,325 +187,112 @@ def arm_setup(arm: str, ctx: int, rank: int, tp: int, tag: str, gpu: str = "",
     if arm in ("locks", "locks-mem"):
         cfg = f"/tmp/locks_cfg/{tag}_{arm}_b{budget_tokens}_{ctx}.json"
         os.makedirs("/tmp/locks_cfg", exist_ok=True)
-        # locks-mem (user ruling 2026-07-18: the GH200 flagship arm) = the SAME
-        # deployed Stage-A (rki4 score, 2048-token budget, rank knob, and the
-        # kernel-set env below -- score/select are shared with fast by design)
-        # with variant mem-kv: full K+V host-side, r8_screen mandatory
-        # (config.py:202 -- K is not resident to scan). VRAM peak lands in
-        # every cell's peak_alloc_gib as usual; that column IS the memory claim.
-        # User ruling 2026-07-19: the token budget INCLUDES the always-kept
-        # sink + partial-tail pages -- total attended pages = EXACTLY
-        # budget_tokens/page, constant through decode.  budget_pages (the
-        # derive-kernel fixed-B path, which counts only the selectable
-        # region) is therefore budget/page minus sink(1)+window(1).  The
-        # fraction `budget` stays: hot-pool sizing (recommend_hot_slots)
-        # consumes it; derive ignores it once budget_pages is set.
+        # The offloaded arm uses the same rki4 scoring and selection settings
+        # as the resident arm, with variant mem-kv and host-backed K/V.
+        # The token budget includes sink and current pages. budget_pages counts
+        # only selectable pages, so subtract sink and window pages from b/page.
+        # The fraction budget still controls hot-cache sizing.
         body = {"variant": "fast",
                 "budget": min(1.0, budget_tokens / ctx),
                 "budget_pages": max(1, budget_tokens // 16 - 2)}
         if arm == "locks-mem":
             body["variant"] = "mem-kv"
             body["r8_screen"] = True
-            # RECORDS (LANDED 2026-07-20, R2 mainline, default ON): spec-v2
-            # summary-cache engine pool — the resident K half is DELETED
-            # (the engine page holds record-sized placeholders; the summary
-            # build gathers K from the tier via _TierKLayer/gather_k_blocks;
-            # TG's dual-source gather captures the crossing-step path).
-            # Fixes landed to get here: get_kv_cache_shape double-rekey
-            # (0.24 passes the PATCHED spec.head_size back in), _TierKLayer
-            # .shape/.device, K8d-under-records via the -1 slot stash (the
-            # SCAT engine-K store self-disables on slot<0; staging stores
-            # unchanged — the +0.05 un-absorbed-write regression fix).
-            # Verdict: PTAB masked ALL EXACT + tokens IDENTICAL + suite
-            # 49/49 x2; pairs 16K -0.015 / 32K -0.028 (records FASTER);
-            # VRAM 25.37->24.79 GiB @16K; 512K NOW BOOTS AT u0.88 (11.048
-            # TPOT, decode-resident 47.4->31.4 GiB).  Kill: LOCKS_RECORDS=0.
+            # Store summary-sized records in the engine pool instead of a full
+            # resident key copy. Summary construction gathers keys from the tier.
+            # LOCKS_RECORDS=0 disables this layout.
             if os.environ.get("LOCKS_RECORDS", "1") == "1":
                 body["mem_summary_cache"] = True
-            # hot_ratio 12 (S4, landed 2026-07-19): the hot pool is sized
-            # 6*budget by default, which is CONTEXT-INDEPENDENT, so miss rate
-            # grows with ctx (measured misses/unit: 3.8 @16K, 21.4 @128K,
-            # 29.7 @256K). Doubling it is bitwise-free (residency only) and
-            # measured -1.06% @16K / -2.56% @128K for +0.32/+0.94 GiB, the
-            # knee of the ITL-per-GiB curve (hr24 buys half as much per GiB
-            # and costs 2.84 GiB at 128K). At 16K S saturates min(s,max_pages)
-            # so hr12 == hr24 there. Mem's VRAM advantage vs dense stays 2.01x.
+            # The hot-cache capacity scales with the attended working set rather
+            # than context length. A larger ratio trades GPU memory for fewer
+            # host-memory fetches, capped by the number of context pages.
             body["hot_ratio"] = 24
-            # SIDE (landed 2026-07-19): move the K5 residency control plane
-            # (k5a/k5b) to the side stream in PLAN mode, so the classify/claim
-            # work overlaps the decode instead of sitting on the serial chain
-            # select->k5a->k5b->decode. Legal because for a PINNED miss (100%
-            # of misses at 128K) the same step's decode consumes nothing k5b
-            # produced: the mailbox arm never writes page2slot (it stays -2
-            # PENDING from k5a), so use_hot is false either way, and k5b's
-            # outputs are read at t+1 (transport) / t+2 (promote).
-            # Measured matched pairs, capture-safe per-layer join:
-            #   16K -0.288 (-3.56%) | 128K -0.291 (-3.04%) | 256K -0.322 (-3.01%)
-            # Gates: 35/35 tier suite WITH and WITHOUT the flag; token-sha
-            # identical across {fast, mem-side, mem-sync}; dropped(side) ==
-            # staged_miss(ctl) == 2400 exactly (the partial tail page), lost_v=0,
-            # hit rate identical 0.8653.
+            # Run residency classification and claims on the side stream in PLAN
+            # mode. Pinned misses do not depend on the claim's output in the same
+            # step; transport and promotion consume it in subsequent steps.
         with open(cfg, "w") as f:
             json.dump(body, f)
         env = {"VLLM_PLUGINS": "locks", "LOCKS_CONFIG": cfg,
                "RKI4_MMA": "1", "LOCKS_RKI4_RANK": str(rank)}
-        # TAIL_GRAPH (landed 2026-07-19 evening, BOTH locks arms): CUDA-graph
-        # the bs=1 page-crossing tail refresh -- two captured graphs around
-        # the cusolver eigh (selection/rki4_tailgraph.py), same ATen kernels
-        # replayed.  graphprof (nsys_gt_qf4 -> nsys_gt_tg): the eager chain
-        # cost 3.6-4.0 ms inter-graph wall every 16th step (176 launches,
-        # 2.7-3.1 ms GPU-idle); with the graph the crossing outliers vanish
-        # (max inter-graph wall 680us, steady p50 unchanged 539us).  Matched
-        # A/B/A pairs (2026-07-19 20:3xZ, GPU0, 3/3): fast -0.100/-0.115/
-        # -0.098, mem -0.104/-0.098/-0.104 ms/step at 16/32/64K (flat in ctx
-        # = the crossing-surcharge signature).  Gates: slab-bitwise standalone
-        # (scratch_qgemv/gate_tailgraph.py G1-G3), tier suite 49/49 both flag
-        # states, PTAB step-40 same-arm EXACT (page_table/cnt/score/score_h)
-        # with the capture sentinel verified engaged on both arms.  NOTE the
-        # step-15 dump is VACUOUS for tail levers (first crossing = step 17
-        # at 16K); gate builder changes at a dump step PAST a crossing.
+        # Capture the page-finalization refresh around the cuSOLVER eigensolve
+        # using static buffers. This reduces host launch overhead when a new
+        # page completes. Validate changes at a decode step after a page
+        # boundary so the test exercises a refresh.
         env["LOCKS_TAIL_GRAPH"] = "1"
-        # CO+PDL (landed 2026-07-21): decode QKV projection = deterministic
-        # q-GEMV -> [kv-GEMV || rki4 score] co-kernel (one launch, score CTAs
-        # low blockIdx), PDL-chained (gemv triggers per-CTA, coqkv gdc-syncs;
-        # coqkv fires NO trigger so select keeps implicit-retire semantics).
-        # Replaces nvjet-QKV + triton rope + standalone score in the decode
-        # graph (profiler: -33.35 +25.66 = -7.7us/layer busy).  A/B/A pairs
-        # (this file's cells, 3/3 clean): 16K fast -0.022 mem -0.057 | 32K
-        # fast -0.005 mem -0.021 ms/step; zero selection flips (0/512, FMA
-        # residual max|d| 0.606 characterized); kv bytes + q_rope BITWISE.
-        # Original -0.08 falsifier MISSED honestly: ~250us/step of the busy
-        # win still converts to inter-kernel idle (hunt ongoing).  Kill:
-        # LOCKS_QFIRST_CO=0 (and LOCKS_PDL=0 kills the PDL chain alone).
-        # ctx-gated <= 64K (2026-07-21, full bs=1 ladder re-measure
-        # results/e2e/ladder0721 + re-run ladder0721r2): the pin's first
-        # exposure past its 16/32K pairs REGRESSED both locks arms at long
-        # ctx -- F1 128K fast +0.161/+0.173 mem +0.116/+0.108, F2 256K fast
-        # +0.321/+0.324 mem +0.239/+0.248 ms/step vs the pre-CO vintage
-        # (dense unmoved <= 0.011; run-vs-rerun spread <= 0.012; the
-        # regression GROWS with ctx) -- and F3 >= 512K HARD-FAILS boot: the
-        # CO wire rides the NOROPE machinery (_NOROPE = NOROPE||QFIRST_CO,
-        # rki4_score_cuda.py:4039) while the >= 512K RKI4_MMA_AOS score
-        # entries stage q un-roped, tripping the AssertionError at
-        # rki4_score_cuda.py:4293 (correct guard against silent mis-scoring
-        # -- kept; an AOS NOROPE wire is the alternative fix, not taken).
-        # Gate matches the HMAX/SEL_V2 sibling pins.  Post-gate VERIFIED
-        # (results/e2e/ladder0721fix, clean 3/3 per cell, sentinels: CO
-        # ACTIVE at 16K, ABSENT at >=128K): 128K fast 8.4358 mem 8.6164 |
-        # 256K fast 9.2524 mem 9.5442 | 512K BOOTS both arms: fast 10.5854
-        # (util default) mem 10.9724 (u0.95) -- all rungs back to the
-        # pre-CO class (fast within +0.023 of old, mem BETTER by 0.05-0.06
-        # = the RECORDS share the old >=128K mem cells lacked); 16K
-        # pair-check fast 7.2310 mem 7.2167 (<=64K standing unchanged).
+        # Enable separate query projection and fused-QKV scheduling only at
+        # contexts up to 64K. Larger-context paths use different score layouts
+        # and retain their existing projection/RoPE sequence.
+        # LOCKS_QFIRST_CO=0 disables this path.
         if ctx <= 65536:
             env["LOCKS_QFIRST_CO"] = "1"
-            # FIX-C (user GO 2026-07-22): the kv-GEMV + rope move OUT of the
-            # union co-kernel and run COVERED under the select kernel's 4-CTA
-            # idle window (select occupies 4 of 132 SMs); the co-kernel leaves
-            # the ctx<=64K hot path and the score runs in the deployed scorer
-            # TU. q_gemv SURVIVES (the Q-separate GEMM is untouched); at
-            # ctx>=128K the whole wire is inert by construction (CO is off
-            # there) -- measured 128K delta -0.0035, sentinel "FIXC INERT".
-            # Build carries the D-2 completion list: a NO-FENCE kv-GEMV
-            # variant (gemv_cuda.py:157/:201 -- the deployed one's
-            # cudaGridDependencySynchronize at :43 would SPIN behind select
-            # and destroy the very window this lever uses; the transitive
-            # ordering argument rms->q_gemv->score_bt->select is written at
-            # :139-155), a PSS rope variant (k5_cuda.py:616/:649), the
-            # launch_dependents at select entry (select_cuda.py:960-967) and
-            # the deferred-projection runtime (_runtime.py:557-620).
-            # PAIRS (A/B/A, same GPU+session, h8x04 GPU7, 3/3 clean, ms/step):
-            #   16K -0.0861 mean / -0.0938 p50 | 32K -0.1310 / -0.1336
-            #   64K -0.2043 / -0.2007 | 128K inert -0.0035
-            # vs dense-fi: 32K and 64K now WIN (1.007x / 1.030x); 16K gap
-            # 0.187 -> 0.066 (0.990x).
-            # FALSIFIER HISTORY (honest): the ORIGINAL bar (pair <= -0.10
-            # @16K) FIRED at -0.086. Post-mortem classified it a BAND-ANCHOR
-            # conversion error, not a false AB: the band priced the exposed
-            # score from a CROSS-ARM row (8.67 us/layer) when the candidate's
-            # own exposed score is 10.90 (PDL-independent: 10.87 at PDL=0, so
-            # PDL-wait inflation is refuted as the cause), and hosting covered
-            # work costs the host kernel 1.10 us/layer of contention (select
-            # 8.14 -> 9.24). Those two terms = 0.133, which reconciles the
-            # -0.23 band mid with the realized -0.086 to within 0.01.
-            # RE-REGISTERED bars (P3-V3 / hr24 / hmax precedent): 16K <=
-            # -0.06, 32K <= -0.10, 64K <= -0.15, no positive cell -- MET
-            # decisively (-0.086 / -0.131 / -0.204, 4..10x the 0.3% drift bar,
-            # reproduced in a second independent bracket at PDL=0).
-            # MECHANISM PROVEN IN-ENGINE: candidate exposed_gap_ms_per_step
-            # -0.1202 @16K (-0.1947 @32K) vs +0.669 deployed -- busy_sum above
-            # wall = realized concurrency, the first negative exposed gap in
-            # the campaign.
-            # GATES: token-sha IDENTICAL 6/6 boots; PTAB same-arm bitwise
-            # EXACT; vs the CO-off reference class FIX-C is 2/512 selection
-            # flips where the previously deployed CO was 4/512, i.e. this
-            # lever moves selection CLOSER to the reference class; ptxas
-            # REG:34/22 STACK:0 on the new TUs, no new spill on the touched
-            # select TU; SASS-identical with the flag off; suite = node
-            # baseline. Capture: FULL_AND_PIECEWISE and FULL_DECODE_ONLY OK;
-            # PIECEWISE-only aborts IDENTICALLY in the deployed arm (a
-            # pre-existing CO/NOROPE-wire limitation, not a FIX-C
-            # regression). Kill: LOCKS_QFIRST_FIXC=0.
-            # Evidence: results/h8x04_fixc, results/nsys_fixc,
-            # ours_doc/REFUTED_ARMS_INDEX.md sec 12.
+            # FIX-C schedules KV projection and RoPE/cache writes alongside page
+            # selection at contexts up to 64K. Q projection and page scoring remain
+            # on their existing paths. The KV GEMV omits its dependency fence
+            # because its inputs precede this chain; the RoPE/write kernel retains
+            # the fence on KV completion. Decode is ordered after both operations.
+            # The fused-QKV path is disabled at larger contexts. Set
+            # LOCKS_QFIRST_FIXC=0 to disable this schedule.
             env["LOCKS_QFIRST_FIXC"] = "1"
-        # PDL H200 flip (driver land 2026-07-22, Session P probe 1): on H200
-        # NVL the PDL chain is a net kernel-time TAX. Session P (PRE-FIX-C
-        # tree, h200x8-04): PDL-off wins 0.026..0.044 ms/step at 16K AND 32K,
-        # sign 4/4 across two A/B/A brackets (results/h8x04_sessionP p1_*;
-        # PDL-off profile busy 6.742 vs 6.786, de-inflation co -0.37 gemv
-        # -0.19 us/layer).
-        # CLAIM RESTATED 2026-07-22 after FIX-C landed (A/B/A re-bracket on
-        # the CURRENT tree, h200x4-01 GPU3, results/h200x4-01_pdl_rebracket):
-        # 32K -0.0347 mean / -0.0349 p50 CONFIRMS the flip (1.65x the bar);
-        # 16K -0.0100 / -0.0114 is INSIDE the 0.021 bar = NULL on this tree.
-        # No inversion at either ctx (sign negative 2/2), so the land STANDS,
-        # but the honest claim is now "PDL0 wins at 32K; at 16K it is a null
-        # on the FIX-C tree", NOT the Session-P 16K magnitude. Mechanism for
-        # the shrink: Session P's PDL tax lived mainly in coqkv (-0.37
-        # us/layer), and FIX-C retires the co-kernel from the ctx<=64K hot
-        # path, so the tax it removed is largely gone already. A-leg drift in
-        # the re-bracket was 0.0074 / 0.0002, well inside the bar.
-        # GH200 keeps PDL=1 (its win is vintage-true there; HERO:8 cross-
-        # silicon law -- scheduling levers do not transfer). Scheduling-only:
-        # kernel arithmetic and launch ORDER unchanged, bitwise class
-        # preserved. Gate: device name, so GH200 (--bare) is untouched.
-        # See ours_doc/H200_SESSION_P_RESULTS.md probe 1.
+        # Programmatic dependent launch is disabled on H200 NVL, where its
+        # scheduling overhead can exceed the overlap benefit. GH200 retains
+        # PDL. This changes scheduling, not kernel arithmetic or launch order.
         if "GH200" not in device_name(gpu):
             env["LOCKS_PDL"] = "0"
-        # HMAX handshake (LEVER 1, landed 2026-07-21): the score kernel folds
-        # per-(r,kh,g) page maxima IN REGISTERS at its S-store call sites
-        # (deployed SRED mma loop, the co TU's !SRED shipped loop, the dp4a
-        # G8 kill-switch; other arms re-scan) and publishes them via
-        # order-preserving-uint atomicMax into st._nrmtopb_hmax; the fused
-        # nrm+topb select consumes them (has_hm=1), skipping its phase-1
-        # sweep, and resets the buffer (rest-state 0x007FFFFF = f2u(-inf),
-        # graph-replay invariant).  Publish/consume paired per launch via
-        # st._hmax_armed (profile-pass zero_() and AOS entries never arm).
-        # Gates: publish == amax BITWISE at z {1,33,128} + coqkv; select
-        # outputs bitwise over 5 fresh-q cycles + all-tie adversarial;
-        # co-flips 0/512 x5; REG anchors 64/64 (score SMEM 14528->14560 =
-        # s_hm[8], occupancy unchanged); suites 49/49 x2; PTAB step-40
-        # same-arm EXACT both arms (fast step-2 dump is boot-irreproducible
-        # -- control-proven pre-existing, mem step-2 EXACT).  Pairs (A/B/A,
-        # 3/3 clean, 2026-07-21): 16K fast -0.033/-0.033/-0.072 mem -0.085/
-        # -0.057/-0.060 (3-bracket means -0.046/-0.067); 32K fast -0.063
-        # mem -0.056.  Publish cost ~+0.3us/layer (co), select saves ~1.5-2.
-        # ctx-gated <= 64K (extended 2026-07-21 with lever 2): 64K 4-leg
-        # bracket A/B1(HMAX)/B2(HMAX+SELV2)/A2, 3/3 clean: HMAX-alone
-        # mem -0.125 fast -0.112.  >= 128K RE-RACED under has_hm=1
-        # (probe_sel_64_128k.py): fused-hm1 20.47us vs split 20.70 MINUS
-        # the +0.50 publish = net -0.27/layer LOSS -> has_hm=0 split stays
-        # the >= 128K route (refuted, do not revisit); >= 512K AOS score
-        # entries do not publish.  Kill: LOCKS_HMAX=0.
+        # The score kernel publishes per-head page maxima. Fused GQA combine
+        # and selection consume these maxima and reset the buffer, avoiding a
+        # second maximum-reduction scan. The publish/consume handshake must
+        # remain paired across graph replays. Enabled only through 64K.
         if ctx <= 65536:
             env["LOCKS_HMAX"] = "1"
-            # SELECT-V2 (LEVER 2, landed 2026-07-21): small-P redesign of the
-            # fused nrm+topb select, hmax-handshake shapes only (consumes +
-            # resets the lever-1 publish; new kernel BESIDE the deployed one,
-            # nrmtopb_select_v2_kernel in select_cuda.py).  Replaces the
-            # 4-digit full radix (3 extra sc sweeps, ~20 barriers) with a
-            # 13-bit two-level histogram riding the combine loop + warp-0
-            # crossing scans + a <=32-member warp-ballot exact boundary-bin
-            # resolve (deployed digit rounds kept VERBATIM as the heavy-tie
-            # fallback) + ballot compaction.  Exact-b count-and-demote
-            # BYTE-IDENTICAL (ascending demote; analytic quota on the ballot
-            # path, provably-no-demote on padded-tau exits, deployed count
-            # pass on the deep path).  Standalone (probe_sel_v2.py, in-graph
-            # chain marginal): 16K 7.72 -> 5.48us, 32K 9.84 -> 7.02 at
-            # blk=1024.  Gates: BITWISE (page_table+page_cnt+score) over 520
-            # random draws x MP/VEC variants + tie bands (60/40/33/32/20) +
-            # all-equal + underflow-to-+0 + keep_all + sink2; suites 188 x2
-            # states; PTAB step-40 same-arm EXACT raw both arms (sentinel-
-            # verified per cell).  Pairs (A/B/A 3/3 clean, 2026-07-21): 16K
-            # fast -0.100/-0.103 mem -0.094/-0.090 (2 brackets, drift <=
-            # 0.015); 32K fast -0.105 mem -0.089.  64K EXTENSION (same day):
-            # standalone 16.67 -> 11.45us (bitwise 20/20 at P_PAD=8192 +
-            # PTAB step-40 off-vs-on EXACT raw); composed 64K legs mem
-            # -0.246 fast -0.214 (HMAX contributes -0.125/-0.112).
-            # ctx-gated <= 64K with the handshake (dispatch additionally
-            # requires has_hmax + 64 <= P_PAD <= 8192; >= 128K stays the
-            # has_hm=0 split -- re-race refuted).  Kill: LOCKS_SEL_V2=0.
+            # For HMAX shapes, SELECT-V2 combines GQA scores while building a
+            # 13-bit histogram, resolves the boundary bin with warp ballots, and
+            # uses full radix refinement for heavy ties. Exact-b tie handling and
+            # ascending page order match the standard selector. The supported
+            # range is 64 <= P_PAD <= 8192.
             env["LOCKS_SEL_V2"] = "1"
         if arm == "locks-mem":
             env["LOCKS_TIER_SIDE"] = "1"      # see the SIDE note above
-            # K7 (landed 2026-07-19, HERO_PLAN sec 22-23): at bs=1 under PLAN
-            # the per-layer victim+install kernel (_k5b) is DELETED from the
-            # graph; _k5c (thin classify + direct mailbox append) replaces the
-            # k5a+k5b pair and victim assignment runs ONCE per step on the
-            # K5Service transfer stream (_k5_assign, measured 39us/step on
-            # stream 25, off the critical path). Matched pairs (ctl=V7 off,
-            # same GPU/session, 3/3 clean): 16K -0.074 | 128K -0.234 |
-            # 256K -0.285 ms/step. Gates: suite 49/49 both schedules incl.
-            # N1-N10 checker injections; ctl-vs-K7 greedy tokens IDENTICAL;
-            # PTAB bitwise (page_table/page_cnt/score/score_h); k5c 6.95us/
-            # layer at 128K (<=7.5 gate); hit-rate delta 0.03pt; regs 40/0/0.
-            # The module default is already ON; pinned here so the deployed
-            # config stays explicit and default-flip-proof.
+            # Under the planned offload schedule, per-layer classification appends
+            # to a mailbox. Victim assignment and installation run once per step
+            # on the transfer stream. Pin the setting explicitly for reproducible
+            # benchmark configurations.
             env["LOCKS_K5_V7"] = "1"
-            # K7B (bs>1 campaign phase 2, 2026-07-21): the K7 protocol
+            # Batched K7: the K7 protocol
             # extended to n_req > 1 -- _k5c thin classify per layer (grid
             # already carries the request dim), victim assignment ONCE per
             # step for ALL sequences in _k5_assign on the K5Service
             # transfer stream; _k5b leaves the batch critical path (it was
             # 915.4 ms/step = 97.2% of busy at mem@bs32/32K, phase-1
             # profile: per-(request,kv) serial CLOCK probes against the
-            # R2-exact S/b=1 pool).  Includes the assign recency-window
+            # attended-set S/b=1 pool).  Includes the assign recency-window
             # fix (window = L at batch: the K8 absorb is n_req==1-gated,
             # so the clock ticks per layer there).  bs=1 dispatch is
             # bit-inert (gate keeps n_req==1 as its own disjunct).
             # Kill: LOCKS_K5_V7B=0 (the phase-1 legacy batch ctl).
             env["LOCKS_K5_V7B"] = "1"
-            # K10+K8+K9 composition (landed 2026-07-19, 16K/32K campaign):
-            # HEADV = hand-CUDA fused graph-head evict+promote+tick (k5_cuda,
-            # replaces two 27-64us scalar walkers on the in-graph critical
-            # path); K8 = _k5c absorbed into the decode split kernel (deletes
-            # 40 k5c + 40 step_setup launches + all 160 SIDE fork/join edges;
-            # e2e-neutral alone -- the side stream hid them -- but the PDL
-            # enabler); PDL = programmatic launch on the select->split->merge
-            # boundaries (needs the K8-clean graph edges).  Matched pairs,
-            # per-ctx adjacent, 3/3 clean: 16K -0.066 / 32K -0.044 ms/step vs
-            # same-session ctl; PTAB bitwise EQUAL (steps 1+15) at every
-            # battery; tier suite 49/49 under both schedules.
+            # Fuse graph-head eviction, promotion, and clock updates. Residency
+            # classification is integrated into decode, reducing launches and
+            # side-stream dependencies before the PDL-enabled attention chain.
             env["LOCKS_K5_HEADV"] = "1"
             env["LOCKS_MEM_K8"] = "1"
             env["LOCKS_MEM_PDL"] = "1"
-            # P1 (landed 2026-07-19): hand-CUDA fused staging prologue
-            # (staging_cuda.py) -- lifecycle in one kernel + entry-strided
-            # flush copy, collect scan gated on page completion (O(1)
-            # amortized, was an O(ctx/page) every-step scan).  Pairs:
-            # 16K -0.042 / 32K -0.054 / 64K -0.069 (monotone in ctx, the
-            # generalization direction); PTAB EQUAL; suite 49/49.
+            # The staging prologue combines lifecycle updates and flush copies.
+            # The collect scan runs only when a page completes.
             env["LOCKS_STAGING_CUDA"] = "1"
-            # COMPOSED WINDOW ROUND (landed 2026-07-20, mem-only): K5_EARLY
-            # issues the service at the post-graph host point via a
-            # compute_logits pre-hook (kernels run clock-warm under the
-            # LM-head span; zev wait deferred to the true pre-graph point --
-            # k5.service(defer_zev) + tier.early_service) + E3 mail diet
-            # (cnt-bounded device copies replace the three full-buffer
-            # mailbox copies; read-equal by construction).  Solo K5_EARLY
-            # missed its -0.03 bar by 0.0022 (ledger); composed A/B/A:
-            # 16K -0.0357 (bar -0.035) / 32K -0.0322, drift <= 0.006.
-            # Gates: mail_bcopy unit (all cnt classes incl overflow), suite
-            # 49/49 both states, PTAB step-40 masked ALL EXACT, greedy
-            # tokens IDENTICAL.  Mechanism: nsys_gt_k5e2 (assign 82% under
-            # the LM head; the ~2x SM-contention tax on covered kernels is
-            # the measured-honest half of the naive win).
+            # Start offload service after graph replay through the compute_logits
+            # hook, overlapping it with the LM head. Defer the completion wait to
+            # the next graph entry and copy only valid mailbox entries.
             env["LOCKS_K5_EARLY"] = "1"
             env["LOCKS_MAIL_DIET"] = "1"
-            # K8d (landed 2026-07-19): the per-layer KV-write scatter is
-            # absorbed into the decode split kernel's tail-page CTA at bs=1
-            # pure decode (stash/consume via the write hook; piecewise-
-            # capture passes excluded by the _k8d_armed handshake).  Pairs:
-            # 16K -0.104 / 32K -0.109 / 64K -0.117; PTAB EQUAL (the
-            # trajectory-sensitive write-correctness gate); suite 49/49.
+            # At batch size 1, the decode kernel's tail-page CTA performs the KV
+            # write. The write-hook handshake excludes incompatible capture passes.
             env["LOCKS_MEM_K8D"] = "1"
         if ctx >= 512 * 1024:   # landed long-context kernel set, exactly as deployed
-            # FOLDR landed 2026-07-18: pair -2.46/-2.48% @512K/1M, PTAB bitwise
+            # Fold per-head maxima in registers for the long-context score path.
             env |= {"RKI4_MMA_AOS": "1", "RKI4_MMA_PFR": "1",
                     "RKI4_MMA_FLAT": "1", "LOCKS_FLAT": "1",
                     "LOCKS_PMAX_FOLD": "1", "LOCKS_PMAX_FOLDR": "1"}
-        if tp == 1 and ctx >= 1024 * 1024:  # FINFIX: ladder-green at 1M only (doc 27e)
+        if tp == 1 and ctx >= 1024 * 1024:  # FINFIX: ladder-green at 1M only
             env["LOCKS_SEL_FINFIX"] = "1"
         return "FLASH_ATTN", 0, env, util
     raise SystemExit(f"unknown arm '{arm}'")

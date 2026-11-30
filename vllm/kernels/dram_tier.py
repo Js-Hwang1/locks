@@ -51,7 +51,7 @@ import os as _os
 _P2_NOFLUSH = _os.environ.get("KVCOMP_DYN_DRAM_P2_NOFLUSH") not in (None, "", "0")
 _P2_NOHIT = _os.environ.get("KVCOMP_DYN_DRAM_P2_NOHIT") not in (None, "", "0")
 _P2_CHECKVBO = _os.environ.get("KVCOMP_DYN_DRAM_P2_CHECKVBO") not in (None, "", "0")
-# DEBUG (KERNEL_OFFLOAD_HANDOFF §2): NON-BLIND V ground truth. v_ref is a
+# Debug reference: v_ref is a
 # resident full-V mirror written UNCONDITIONALLY from `value` via the engine K
 # slot_mapping (always the true physical position -> never co-gated on the
 # staging lifecycle, unlike the old blind v_shadow). Gather + decode compare

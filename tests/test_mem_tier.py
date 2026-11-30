@@ -186,8 +186,7 @@ def test_mem_tier_cuda_decode_bitwise_vs_resident_cuda(require_gpu,
 
 @pytest.mark.parametrize("mns", [1, 2, 4])
 def test_mem_tier_matched_mns(require_gpu, locks_importable, mns):
-    """Matched-mns strict gate (the scratch_dram_repro pattern at module
-    level): at the SAME batch size, the tier-served decode must be BITWISE
+    """At the same batch size, the tier-served decode must be BITWISE
     equal to the resident decode -- the V (and K) source is the only
     variable. mns in {1,2,4}."""
     seqs = [1200 + 173 * i for i in range(mns)]
@@ -396,7 +395,7 @@ def test_mem_tier_k7_giveup_overflow_latch(require_gpu, locks_importable,
 
 
 # --------------------------------------------------------------------------- #
-# K7B (bs>1 campaign phase 2): the K7 protocol at n_req > 1                    #
+# Batched K7: the K7 protocol at n_req > 1                    #
 # --------------------------------------------------------------------------- #
 class _KernelSpy:
     """Launch counter shim for a Triton JITFunction module global (the K8
@@ -484,8 +483,7 @@ def _fresh_checker_res(dev="cuda"):
 
 
 def test_k5_checker_injections(require_gpu, locks_importable):
-    """N1-N10 (HERO_PLAN sec 20 + sec 22c change 3): every injected
-    corruption class RAISES; the R4 exemption and the R6 gen-guard fire ONLY
+    """Each injected corruption class must raise; the R4 exemption and the R6 gen-guard fire ONLY
     in their gated configurations (the non-weakening proof)."""
     res = _fresh_checker_res()
     l, kv = 0, 0

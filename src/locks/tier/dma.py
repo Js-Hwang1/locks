@@ -3,7 +3,7 @@
 The prototype gather reads the pinned host pool with a Triton kernel over UVA:
 that kernel HOLDS SMs while it stalls on PCIe, so it CONTENDS with the concurrent
 decode (measured: running the UVA gather on a side stream alongside decode is
-SLOWER than serial -- negative overlap; scratch_memopt2/contention.py). A
+SLOWER than serial -- negative overlap). A
 ``cudaMemcpyAsync`` on a side stream instead drives the hardware COPY ENGINE,
 which does not occupy SMs, so a *contiguous* H2D transfer overlaps decode ~80%
 (measured 56 GB/s vs 20 GB/s UVA). The batched ``cudaMemcpyBatchAsync`` (CUDA 13)

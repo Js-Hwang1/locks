@@ -6,7 +6,7 @@ returns the Stage-A entry points, preferring the REAL graph-safe ``locks.selecti
 (the STATIC r8-ranked pipeline) and falling back to the eager validation bridge in
 ``_selection_bridge.py`` when it is not available (or ``LOCKS_FORCE_BRIDGE=1``).
 
-The real Stage-A (``locks.selection``, LOCKS_R8_STATIC_SPEC.md) is the STATIC
+The real Stage-A (``locks.selection``) is the STATIC
 r8-ranked pipeline: ``R8State`` (r8 codes keyed by physical block, L-major),
 ``derive_page_params(st, seq_lens, n_req)`` (per-step, one launch), and
 ``select_pages_r8(st, layer, q, block_table, seq_lens, n_req, scale)`` which reads
@@ -14,8 +14,7 @@ the per-layer r8 codes -- codes that must first be BUILT from finalized pages vi
 ``r8_build_refresh(st, layer, K, block_table, seq_lens, n_req)`` (eigh-based, NOT
 graph-safe, tag-gated, runs on page-finalize off the hot path).
 
-WIRING (this agent). The lifecycle the earlier scaffold flagged is now built in
-``builder.py``:
+``builder.py`` manages the summary lifecycle:
 
   * R8State needs ``num_gpu_blocks`` (unknown at builder __init__) -> the builder
     constructs it LAZILY at the first build() where the cache is allocated, and
@@ -54,21 +53,11 @@ _config: Optional[LocksConfig] = None
 # bridge instead (kept as a fallback / A-B reference; not CUDA-graph capturable).
 # (_R8_WIRED, constant True since the r8 land, folded out 2026-07-21.)
 
-# mem Stage-B readiness. TRUE (shipped 2026-07): the bitwise gate PASSED end to
-# end on sm_120 -- mem-kv greedy decode is token-identical to the fast resident
-# sparse decode (scratch_mem_e2e: [11,18327,11,4400,13,362,17136,18640] under
-# BOTH eager and FULL-cudagraph replay), and the kernel-level torch.equal gates
-# (tests/test_mem_tier.py, test_mem_cuda.py) hold for the tiered vs resident
-# decode. All four legs are live: (a) the V_SRC==1 3-way tiered decode kernel
-# arm; (b) the per-step KV write scatter (attn.do_kv_cache_update ->
-# tier.write_kv_konly, K into pool_k for mem-kv); (c) the residency gather
-# (tier.step, inside mem_dynamic_decode(fetch="kernel") from _forward_mem before
-# Stage-B -- steady-state h/s/p=1016/8/0, ZERO pinned reads); (d) the K-only
-# KV-cache-spec patch (register._patch_kv_cache_spec_k_only, num_gpu_blocks 2x).
-# There is NO feature-off decode fallback: the mem forward asserts this flag (the
-# no-fallback rule). LOCKS_DISABLE=1 (register inert) is the stock-FA/FullKV line.
-# (LOCKS_MEM_FORCE, an OR-latch over a hardcoded True, removed 2026-07-21 --
-# cleanup Wave 2; it could never change the result.)
+# The offloaded path requires the tiered decode kernel, per-step KV
+# writes, residency gathering, and the K-only cache specification.
+# The resident/tiered parity checks are in tests/test_mem_tier.py and
+# tests/test_mem_cuda.py. An unavailable tier path raises rather than
+# silently using FullKV; LOCKS_DISABLE=1 selects the dense reference.
 def mem_stageb_wired() -> bool:
     return True
 
@@ -209,10 +198,6 @@ _cup_done = False
 _cup_stop_at = -1
 
 
-# (The sm_120 dispatch rows were removed 2026-07-21 with the sm_120 lane,
-#   user ruling: Blackwell is no longer a paper claim.  The lane's history
-#   (CUDA-whenever-cfg.use_cuda, the never-run in-situ race) is recorded in
-#   ours_doc/REFUTED_ARMS_INDEX.md; recover from tag pre-cleanup-2026-07-21.)
 _DECODE_TABLE = {
     ("sm90", "bs1"): "triton",
     ("sm90", "bs2_7"): "triton",
@@ -265,7 +250,7 @@ def cuprof_step(is_decode: bool, capturing: bool = False) -> None:
 
 
 # --- LOCKS_DUMP_PTAB: empirical page-ranking gate artifact ----------------- #
-# User ruling 2026-07-17: decode-numerics arms (pps/split class) are gated by
+# Decode-numerics variants (pps/split class) are checked using
 # an EMPIRICAL selection-identity artifact instead of token shas (which are
 # advisory for that class): at pure-decode step LOCKS_DUMP_PTAB_STEP (counted
 # like cuprof, capture builds excluded) every worker dumps the selection
@@ -311,7 +296,7 @@ def ptab_dump_step(st, is_decode: bool, capturing: bool = False,
         else:
             blob = {"page_table": st.page_table.cpu(),
                     "page_cnt": st.page_cnt.cpu()}
-        # Certified-screening design data (doc 26): the per-head and combined
+        # Certified-screening design data: the per-head and combined
         # scores of the LAST prep before this step -- real-data boundary/tie
         # density for the screen's error-radius sizing. Gate-run-only.
         for k in ("score_h", "score"):
@@ -371,7 +356,7 @@ def cnt_audit_step(st, is_decode: bool, capturing: bool = False) -> None:
 # elapsed times measure the REAL schedule. nsys --cuda-graph-trace=node
 # SERIALIZES graph execution (measured: hidden-by-concurrency 0.01ms/step in
 # the trace vs an ~83% differential hide rate un-traced), so traces cannot
-# attribute the step; these brackets can (SELECT_KERNEL_CAMPAIGN.md 4c).
+# attribute the step; these brackets can measure the uninstrumented execution schedule.
 # The python-side dict state does not advance during graph replay, so every
 # replay rewrites the SAME event pair per (segment, layer): the atexit dump
 # reads the LAST step's real per-layer walls after a final synchronize.
@@ -473,20 +458,11 @@ _co_mark: dict = {}
 # it does not reintroduce the 5.48 double-rope.  attn._absorbed_now is the impl
 # side; coqkv_cuda.ensure_co_op is the op side.
 
-# FIX-C (session-P lever 1, opt-in 2026-07-22, ours_doc/
-# H200_SESSION_P_RESULTS.md route decision): union-kernel retirement +
-# select-cover schedule at nt==1 under the CO wire.  The locks_co.qkv op
-# runs q_gemv + the DEPLOYED-TU score (rki4_score_only: bt numerics class
-# = the CO-OFF/>=128K reference class, NOROPE prelude ropes q into
-# st.q_rope, hmax published) and DEFERS the kv projection; the write hook
-# defers rope+cache; the select adapter flushes both DIRECTLY BEHIND the
-# select launch, where select_v2's -DLOCKS_FIXC ENTRY trigger releases
-# them as PSS dependents under its 4-CTA window (kv_gemv_nf: no gdc
-# fence, inputs predate the chain -- safety argument in gemv_cuda.py;
-# rope_and_cache_fixc: gdc fence on kv).  The decode split launches PLAIN
-# behind them and closes every hazard.  Requires the CO wire (+HMAX+
-# SEL_V2, asserted in register.py); inert without LOCKS_QFIRST_CO=1, so
-# the >=128K rungs (CO ctx-gated off) are untouched by construction.
+# FIX-C defers KV projection and RoPE/cache writes until page selection
+# launches. The selection kernel releases the dependent work through PDL;
+# the subsequent decode closes the dependencies. The KV GEMV needs no
+# fence because its inputs precede the chain, while the cache write waits
+# for KV projection. Requires LOCKS_QFIRST_CO, HMAX, and SEL_V2.
 _FIXC = (os.environ.get("LOCKS_QFIRST_FIXC", "0") == "1") and _QCO
 _FIXC_POSCHK = os.environ.get("LOCKS_FIXC_POSCHK", "0") == "1"
 _fixc_proj = None    # (step, lidx, h, W, bias, out_kv, qs, positions)
@@ -731,10 +707,8 @@ def _decode_backend(n_req: int) -> str:
         return "triton"
     from .. import arch as _arch
     assert not _arch.is_blackwell_sm120(), (
-        "locks fast decode: the sm_120 dispatch lane was removed 2026-07-21 "
-        "(no-fallback rule: no silent wrong-arch route). See "
-        "ours_doc/REFUTED_ARMS_INDEX.md; recover from tag "
-        "pre-cleanup-2026-07-21.")
+        "locks fast decode: no sm_120 dispatch is available in this path. "
+        "Set LOCKS_DECODE_TRITON=1 to select Triton explicitly.")
     bucket = "bs1" if n_req == 1 else ("bs2_7" if n_req < 8 else "bs8+")
     key = ("sm90", bucket)
     hit = _DEC_RESOLVED.get(key)

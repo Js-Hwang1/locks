@@ -1,5 +1,5 @@
 """K5 -- the tier control plane: two grid-ordered kernels, atomic claims,
-transport split (LOCKS_KERNEL_REDESIGN.md v2 section 4.5; red-team F2/F3 fixes).
+transport split with generation-guarded page residency.
 
 Replaces the steady-path duty of ``_plan_fused_kernel`` (one serial program per
 kv-head, a LOAD-BEARING ``tl.debug_barrier``, measured 45.5 us mean / 231.8 us
@@ -78,18 +78,18 @@ _MCAP = 65536                 # mailbox / promote-list capacity (entries)
 _EW = 6                       # entry words: (l, kv, blk, slot, gen, pad)
 _NEVER = tl.constexpr(2147483647)   # never-matching CAS compare (scratch lane)
 
-# K7 (HERO_PLAN sec 22, GO 2026-07-19): at bs=1 under PLAN the per-layer
+# At batch size 1 with planned transfers, the per-layer
 # victim+install kernel (_k5b) leaves the critical path entirely.  _k5c
 # (classify + DIRECT mailbox append) replaces the k5a+k5b pair per layer;
 # victim assignment happens ONCE per step in _k5_assign_kernel on the
 # K5Service transfer stream (between the mailbox snapshot and the elist
-# copy), off the critical path.  Deferability is measured fact (doc 18):
+# copy), off the critical path.  Deferability is measured fact:
 # a pinned miss's same-step decode consumes nothing the claim produces.
 # LOCKS_K5_V7=0 restores the legacy k5a+k5b schedule (the matched-pair ctl
 # arm).
 _K5_V7 = os.environ.get("LOCKS_K5_V7", "1") not in ("0",)
 
-# K7B (bs>1 campaign phase 2, 2026-07-21): the K7 protocol EXTENDED to
+# Batched K7: the K7 protocol EXTENDED to
 # n_req > 1.  The K7 kernels are already batch-shaped -- _k5c's grid carries
 # the request dimension (r = program_id(0)), the mailbox is global with
 # request-free entries (l, kv, blk, slot, gen; blk is a physical block id),
@@ -112,7 +112,7 @@ _K5_V7 = os.environ.get("LOCKS_K5_V7", "1") not in ("0",)
 _K5_V7B = os.environ.get("LOCKS_K5_V7B", "1") not in ("0",)
 _V7B_ANNOUNCED = False        # one-shot engagement sentinel (n_req > 1 only)
 
-# K7C (bs>1 campaign phase 3, 2026-07-21): batch-capacity service plane.
+# K7C: batch-capacity service plane.
 # The phase-3 K5_STATS diagnostics at mem bs8/32K (results/batch32/phase3/
 # diag{2,4}*) measured the batch steady state: demand ~127K new misses/step
 # against sel ~162K (hit 0.60 cumulative, ~0.22 steady) with assign
@@ -151,7 +151,7 @@ _K7C_ANNOUNCED = False        # one-shot engagement sentinel (n_req > 1 only)
 
 def _mcap_for(max_reqs: int, n_layers: int, n_kv: int) -> int:
     """Mailbox capacity: worst-case per-step pinned-miss demand (every
-    selection missing) with R2-exact budgets = R * L * n_kv * 128 pages,
+    selection missing) with attended-set budgets = R * L * n_kv * 128 pages,
     rounded up to a power of two.  R == 1 keeps the historical 65536
     (bs=1 byte-inert); the K7C kill switch also pins it."""
     if max_reqs <= 1 or not _K5_K7C:
@@ -163,7 +163,7 @@ def _mcap_for(max_reqs: int, n_layers: int, n_kv: int) -> int:
     return min(cap, 2 ** 21)
 
 
-# PROMO1 (bs>1 campaign phase 3, 2026-07-21): 1-STEP INSTALL -- consume the
+# PROMO1: 1-STEP INSTALL -- consume the
 # oldest FENCED transport batch at the NEXT prologue (main stream, pre-graph)
 # instead of the next post-graph service.  Deployed batch schedule was: miss
 # at step t (k5c append) -> assign+transport at end-of-t service (tr stream)
@@ -1152,7 +1152,7 @@ class K5Service:
         # pcnt/ecnt zero WIPES the unapplied lists -- owners leak (measured
         # 86-110K stale owners per boundary, diag7/8) and the lost EVICT
         # leaves the victims' old p2s mappings pointing at slots whose
-        # bytes were overwritten (a wrong-bytes hazard the R2-exact batch
+        # bytes were overwritten (a wrong-bytes hazard the attended-set batch
         # pool makes live; bs=1's huge pool almost always evicts EMPTY
         # slots, which is why the deployed path never showed it).
         # R == 1 engines run the deployed path verbatim.
@@ -1196,7 +1196,7 @@ class K5Service:
             # change 5: both identities restated, neither approximated.
             self.ce_bytes += (d_asn if _K5_V7 else d_pin) * self._tile_bytes
             k5.stats.zero_()
-            # DIAGNOSTIC per-step line (S4 residency campaign).  The counter
+            # Per-step residency diagnostics.  The counter
             # atomic_adds in _k5a/_k5b_kernel are CONSTEXPR-GATED on STATS
             # (=_K5_STATS), so with LOCKS_K5_STATS unset they compile out and
             # the device pays nothing.  The earlier claim here -- that the

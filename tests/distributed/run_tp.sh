@@ -2,17 +2,17 @@
 # LOCKS multi-GPU (tensor-parallel) correctness gate.
 #
 # Usage:
-#   tests/distributed/run_tp.sh 2       # TP=2 on THIS node (h200x4-04), GPUs 2,3
+#   tests/distributed/run_tp.sh 2       # TP=2 on the current node, GPUs 2,3
 #   tests/distributed/run_tp.sh 4       # TP=4 on h200x4-02 (ssh h200x4-02-ib)
 #   tests/distributed/run_tp.sh all     # 2 (local) then 4 (remote)
 #
 # Runs pytest INSIDE the NGC container with the canonical env (from
-# scratch_dram_repro/run_eq.sh) + $KVCOMP_ROOT/src on PYTHONPATH for the `locks`
+# the single-GPU test runner) + $KVCOMP_ROOT/src on PYTHONPATH for the `locks`
 # package. The pytest process spawns one isolated vLLM subprocess per config
 # (fresh vLLM init per TP config); those children inherit the exported env.
 #
-# GPU / node policy (updated 2026-07-05):
-#   * h200x4-04 (THIS node): sibling agents use GPUs 0,1 -> TP=2 takes 2,3.
+# Default GPU and node configuration:
+#   * TP=2 uses GPUs 2,3 on the current node.
 #   * h200x4-02 (idle, Lustre-shared repo, /tmp stack bootstrapped): TP=4 uses
 #     GPUs 0,1,2,3. Reach it via `ssh h200x4-02-ib`.
 #   * TP=8 is OUT OF SCOPE (only 4 GPUs/node; would need multi-node TP).

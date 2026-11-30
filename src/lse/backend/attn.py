@@ -4,7 +4,7 @@ Only a plain pure single-token decode on a non-dense causal decoder layer runs t
 exact-LSE path; everything else inherits stock FlashAttention. Stateless: each
 decode step recomputes the exact q.k logits and per-page LSE from the resident KV
 cache (no envelope / summary), so there is nothing to cache or seed. Mirrors
-src/quest's contract. See ours_doc/LSE_SPEC.md.
+src/quest's contract.
 
 BATCH-SPLIT (2026-07-22): ``max_query_len != 1`` is a step-TYPE split only for
 PURE prefill. Under vLLM V1 chunked prefill with max_num_seqs > 1 a genuine

@@ -11,8 +11,7 @@ MEMORY (resident-VRAM reduction), staged:
   Resident KV ~= K only ~= 50% of FullKV, + int4 selection state (~15% of C).
 - P3 — int4-RESIDENT K (SPEC/TARGET, NOT built): quantize the RESIDENT K to
   int4 (exact bf16 K cold in the host pool alongside V); Stage-A scans the
-  int4 K directly (the certificate's int4-interval bound already makes this
-  sound — ours_doc/CERT_BOUNDS_RESEARCH.md). Resident KV -> int4 K (~6% of
+  int4 K directly using the int4 interval bound. Resident KV -> int4 K (~6% of
   FullKV KV bytes) + selection state. TARGET ~5-6x resident-KV reduction.
   Gates: same lossless bar as P2; measured per-component byte budget.
   NOTE: today int4 is ONLY selection state (Stage-A screen + cert bound), NOT

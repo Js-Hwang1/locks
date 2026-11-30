@@ -1,4 +1,4 @@
-"""Deterministic sliced-QKV GEMV (the sanctioned Q-first lane, P1 wire).
+"""Deterministic sliced-QKV GEMV for separate query projection.
 
 Two hand kernels replace the fused cuBLAS QKV projection: a row-per-CTA
 bf16 GEMV with fused bias (BLK=128, 16B vectorized loads, fp32 accumulate,
@@ -8,7 +8,7 @@ determinism 200/200).  Both write into ONE (nt, 5120) output buffer (q rows
 then kv rows), so the caller's fused-layout split is unchanged and no concat
 copy exists.
 
-UNIFIED nt >= 1 (2026-07-22, ours_doc/BATCHED_CO_DESIGN 2.4).  One CTA per
+Supports nt >= 1.  One CTA per
 OUTPUT ROW at every nt (grid.x = rows, unchanged); the token axis is a
 compile-time accumulator tile ``TT`` on grid.y, with a CLAMPED x row index so
 the hot loop carries no guard and the weight row is read ONCE for all TT
@@ -28,8 +28,8 @@ Exposed as the OPAQUE op ``locks_gv.qkv`` (pure, out-of-place):
   * nt  > 1  -> F.linear on the fused weight (STOCK bytes: prefill is
     byte-identical to the deployed arm; the branch lives INSIDE the op
     body, which executes per call -- a python shape branch in the traced
-    forward would be baked to one side, the NOROPE-v1 postmortem).
-No mutation -> no functionalization clones (the NOROPE-v2 postmortem).
+    forward would be baked to one side).
+No mutation -> no functionalization clones.
 """
 from __future__ import annotations
 

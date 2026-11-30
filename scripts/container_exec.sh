@@ -56,7 +56,7 @@ if [ -n "${CUDA_VISIBLE_DEVICES:-}" ]; then
 fi
 # --cleanenv strips host env, so opt-in toggles must be forwarded explicitly.
 # KVCOMP_BATCH gates the additive batched eval path (runner.py); forwarded ONLY
-# when set, so the default (unset) per-row path is byte-unchanged for the campaign.
+# when set, so the default (unset) per-row path is byte-unchanged for existing configurations.
 if [ -n "${KVCOMP_BATCH:-}" ]; then
   env_args+=(--env "KVCOMP_BATCH=$KVCOMP_BATCH")
 fi

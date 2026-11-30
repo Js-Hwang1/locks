@@ -181,7 +181,7 @@ def register(overrides: dict | None = None) -> None:
     _APPLIED = True
     print("[locks] registered (patched CudaPlatform.get_attn_backend_cls)",
           flush=True)
-    # QFIRST (2026-07-19, user-sanctioned LSE2-class lane): split the model's
+    # QFIRST: split the model's
     # fused QKV projection into Q-GEMM then KV-GEMM (row slices of the SAME
     # fused weight/bias) so q exists first -- milestone 1 of the
     # score-off-critical-path restructure.  NOT bitwise vs the fused GEMM
@@ -210,7 +210,7 @@ def register(overrides: dict | None = None) -> None:
     # (_Q_ABSORBED): splits read st.q_rope, write paths rope k.  The
     # co-kernel's compilation-context score wobble is CHARACTERIZED
     # zero-selection-flip (0/512) under the exact-128 selector; the
-    # flip-class ruling covers the residual.
+    # residual differences come from floating-point reduction order.
     if (os.environ.get("LOCKS_QFIRST_FIXC", "0") == "1"
             and os.environ.get("LOCKS_QFIRST_CO", "0") != "1"):
         # FIX-C rides the CO wire and inherits its ctx<=64K gate: with CO
@@ -244,12 +244,11 @@ def register(overrides: dict | None = None) -> None:
             print("[locks] FIXC ACTIVE: union-kernel retirement -- "
                   "score_bt exposed, [kv_gemv_nf -> rope_and_cache_fixc] "
                   "under the select_v2 entry-trigger window", flush=True)
-    # QFIRST_GV (P2 of the sanctioned Q-first lane; user flip-class ruling
-    # 2026-07-20): q-GEMV -> rope-q (dummy-k split, bitwise) -> prescore
+    # QFIRST_GV: q-GEMV -> rope-q (dummy-k split, bitwise) -> prescore
     # fork (side-stream score under the kv-GEMV+rope-k+preamble cover) ->
     # kv-GEMV -> rope-k -> attn.  Prefill = ONE stock fused linear inside
     # the q op (kv half stashed for the kv op) -- stock bytes.  The
-    # selection flip class vs the fused reference is USER-SANCTIONED
+    # selection can differ from the fused reference due to reduction order
     # (deterministic per-arm; boundary near-ties only; accuracy re-gate
     # on the cluster stands before paper claims).
     if os.environ.get("LOCKS_QFIRST_GV", "0") == "1":
@@ -257,7 +256,7 @@ def register(overrides: dict | None = None) -> None:
             "VLLM_CACHE_ROOT", os.path.expanduser("~/.cache/vllm"))
         os.environ["VLLM_CACHE_ROOT"] = os.path.join(_root, "locks_gv2")
         _wire_qfirst_gv()
-    # QKVGEMV (P1 of the sanctioned Q-first lane, 2026-07-20): swap ONLY
+    # QKVGEMV: swap ONLY
     # the QKV projection at nt==1 for the deterministic sliced GEMV pair
     # (gemv_cuda) -- rope/score/select/decode all stock.  Purpose:
     # ISOLATE the numerics question (does sliced-GEMV q flip selection?)
@@ -315,7 +314,7 @@ def register(overrides: dict | None = None) -> None:
     # initialize_cudagraph_keys), so an off-grid max_num_seqs (e.g. 51) leaves
     # the largest FULL bucket BELOW it (48) and a bsMAX decode routes
     # PIECEWISE: per-partition replay, eager attention between pieces, and the
-    # lookahead side schedule disengages by design (PLA_REPORT.md section 9:
+    # lookahead side schedule disengages by design (
     # measured +4.6% with zero overlap benefit). Rounding max_num_seqs UP to
     # the bucket grid makes every reachable decode batch pad into a FULL
     # graph -- the exact protocol PLA validated (nt=51 into the bucket-56
@@ -499,11 +498,6 @@ def _wire_qfirst() -> None:
     attnwire.wire("QFIRST_LITE" if lite else "QFIRST2" if qf2 else "QFIRST")
 
 
-# torch.ops.locks_nr.rope_gate (_ensure_nr_op, NOROPE-v2's dynamo-opaque
-# prefill rope) removed 2026-07-21: zero callers since the v3 wire moved the
-# rope into k5_cuda.rope_and_cache (attn.py _norope_fast_write).  The v2
-# mechanism + the P3-v1 double-rope postmortem stay recorded in
-# ours_doc/REFUTED_ARMS_INDEX.md; recover from tag pre-cleanup-2026-07-21.
 
 
 def _wire_k5_early() -> None:
@@ -554,9 +548,7 @@ def _co_preflight(sites, arch: str) -> None:
         return
     raise RuntimeError(
         f"LOCKS_QFIRST_CO=1 without LOCKS_QFIRST_FIXC=1 (arch {arch!r}): the "
-        "union co-kernel this combination used to launch was RETIRED on "
-        "2026-07-22 (ours_doc/BATCHED_CO_DESIGN_2026-07-22.md 2.7 -- not in "
-        "the deployed set, and reg-bound at 4 CTA/SM vs the score's 8). Set "
+        "fused-QKV path requires the FIX-C schedule. Set "
         "LOCKS_QFIRST_FIXC=1 (the deployed ctx<=64K set), or unset "
         "LOCKS_QFIRST_CO. No silently-inert lane.")
 
@@ -601,8 +593,8 @@ def _wire_qkvgemv() -> None:
 
 def _wire_norope() -> None:
     """NOROPE (round A, v3 -- CAPTURE SURGERY): the compiled trace stays
-    100% STOCK (v1 postmortem: a shape branch cannot remove the decode
-    rope, vLLM traces one dynamic-nt artifact; v2 postmortem: a mutating
+    100% STOCK (a shape branch cannot remove the decode
+    rope, vLLM traces one dynamic-nt artifact; a mutating
     custom op on the qkv views costs functionalization CLONES per layer,
     +0.08..+0.11 e2e, refuted).  Instead the 39 per-layer rope kernels
     (``triton_poi_fused_2``) are DELETED from the captured decode graph by

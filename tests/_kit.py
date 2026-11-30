@@ -1,15 +1,13 @@
 """Shared test kit for the LOCKS-fast correctness suite.
 
-ONE clean home for the reference implementations and case builders the LOCKS
-build agents left scattered across ``scratch_r8b`` / ``scratch_r8c``:
+Reference implementations and synthetic case builders shared by the tests:
 
   * :func:`build_r8_case`     synthetic paged K + query + block table + Rki4State,
-                              the Stage-A input the selection kernels consume
-                              (from ``scratch_r8b/validate_selection.py``).
+                              the Stage-A input the selection kernels consume.
   * :func:`torch_topb_sets`   torch reference for the static top-b selection.
   * :func:`table_sets`        the selected page sets read back from Rki4State.
   * :func:`build_decode_case` synthetic paged KV cache + selection, the Stage-B
-                              input (from ``scratch_r8c/test_decode_kernel.py``).
+                              input.
   * :func:`dense_ref`         fp32 dense-attention reference (all / restricted).
   * Thin Triton/CUDA driver wrappers for both stages + a CUDA warmup probe.
 
@@ -44,8 +42,7 @@ DecodeCase = namedtuple("DecodeCase",
 # --------------------------------------------------------------------------- #
 def make_state(*, L, NB, n_kv, G, d, page, r, R, MP, budget=0.1,
                sink_pages=1, window_pages=1, combine="nrm"):
-    """The ONE Stage-A state: Rki4State (the quad/clse/r8 states were deleted
-    2026-07-22 with their score modes)."""
+    """Construct the persistent state for the rki4 selector."""
     from locks.selection import Rki4State
     return Rki4State(DEV, num_layers=L, num_blocks=NB, n_kv=n_kv, G=G,
                      head_dim=d, page=page, max_reqs=R, max_pages=MP, rank=r,
@@ -228,8 +225,7 @@ def reset_selection(st):
 # Stage-B: paged KV cache + selection + dense reference                        #
 # --------------------------------------------------------------------------- #
 def make_decode_state(R, n_kv, G, d, MP, dev=DEV, split=128):
-    """Minimal duck-typed state the Stage-B kernels index (from
-    scratch_r8c/test_decode_kernel.py)."""
+    """Minimal duck-typed state indexed by the Stage-B kernels."""
     from locks.attention import ensure_stage_b_buffers
 
     class _St:

@@ -3,7 +3,7 @@
 Exact per-page log-sum-exp selection over exact q.k logits (no summary). page=16
 for apples-to-apples with Quest; the SINK page and RECENT page are always kept and
 COUNTED in the budget (budget 64 tokens = 4 pages = sink + recent + 2 LSE-selected).
-See ours_doc/LSE_SPEC.md.
+
 
 Env (from_env): KVCOMP_LSE_BUDGET (token budget B), KVCOMP_LSE_PAGE=16,
 KVCOMP_LSE_SINK_PAGES=1, KVCOMP_LSE_RECENT_PAGES=1, KVCOMP_LSE_DENSE_LAYERS=2.

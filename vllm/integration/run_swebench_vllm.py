@@ -10,7 +10,7 @@ env-respected), through kvcomp.prompting for parity.
 Outputs:
   preds.jsonl        official {instance_id, model_name_or_path, model_patch}
                      — feed this to the docker-based official harness
-                     elsewhere (scripts/swebench_eval_README.md; GPU nodes
+                     elsewhere (the official SWE-bench evaluation documentation; GPU nodes
                      here have no docker/podman).
   predictions.jsonl  raw generations + extracted patches (debugging).
   metrics.json       generation-quality gate (non-empty / well-formed /
@@ -36,10 +36,8 @@ def main() -> None:
     ap.add_argument("--dataset", default="lite-oracle",
                     choices=("lite-oracle", "full-oracle", "verified-oracle"),
                     help="SWE-bench oracle-prompt variant. 'verified-oracle' "
-                         "(500) is SCAFFOLD: its oracle text is BUILT from the "
-                         "full oracle set (swebench.build_verified_oracle) and "
-                         "currently raises NotImplementedError until the build "
-                         "path is approved — see ours_doc/SWEBENCH_DESIGN.md.")
+                         "constructs prompts for the 500 Verified instances "
+                         "from the full oracle dataset.")
     ap.add_argument("--max-new-tokens", type=int, default=1600)
     ap.add_argument("--enable-thinking", choices=("on", "off"), default="off",
                     help="chat-template thinking mode (default OFF: the "

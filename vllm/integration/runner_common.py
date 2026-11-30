@@ -70,7 +70,7 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_max_num_seqs: int = 
     ap.add_argument("--table", default="",
                     help="sets KVCOMP_DYN_TABLE (empty = leave env as-is)")
     ap.add_argument("--score", default="",
-                    help="locks page score: quad|lse (empty = quad flagship)")
+                    help="page scorer: LOCKS uses rki4; legacy dynkv supports quad or lse")
     ap.add_argument("--topp", type=float, default=0.0,
                     help="sets KVCOMP_DYN_TOPP (0 = leave env as-is)")
     ap.add_argument("--fraction", type=float, default=1.0)
@@ -170,8 +170,6 @@ def _clear_selection_env() -> None:
 # The set itself, the arch/config resolver and the announcement live in
 # benchmarks/registry.py so the HOST (run.py, hence --dry-run) and the ENGINE
 # (here, hence the manifest) cannot drift apart -- one function, two callers.
-# The whole failure this prevents is written up there and in
-# ours_doc/PRODUCTION_DEFAULT_2026-07-22.md.
 #
 # Loaded BY PATH: benchmarks/ is not on the container PYTHONPATH (which is the
 # vLLM stack + <ROOT>/src), and registry.py is stdlib-only, so a file-location

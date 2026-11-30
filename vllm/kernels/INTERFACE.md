@@ -5,7 +5,7 @@ Cache layout: kv_cache (num_blocks, 2, page, n_kv, d) bf16 [0.24; detect
 (2, nb, ...) for 0.11 compat], page = engine block_size (run at 32; must also
 work at 16). GQA: H query heads, n_kv KV heads, G = H/n_kv.
 
-Selected mode (measured, ours_doc/GONOGO_REVIEW.md): **topp + kvunion** —
+Selection mode: **topp + kvunion** —
 per-(kv,g) nucleus over exact page masses at coverage target p, unioned
 across the G heads of each KV group; fixed-b as bounded-cost fallback mode.
 Sinks page 0 + last W pages always attended (W=16 default per LongBench fix;
@@ -41,7 +41,7 @@ query heads of a group process the SAME pages (one K/V read per group —
 G-tile with tl.dot). Last (partial) page masked by seq_len. Must be
 launch-shape-static (graph-capturable): grid (n_kv,) or (n_kv, split_k).
 
-Optimization pass (2026-07, HANDOFF_V2 §3): the P·V product is an fp16
+The P·V product uses an fp16
 tl.dot with fp32 accumulate (tensor cores; the fp32-ieee CUDA-core dot was
 the 3x-off-roofline bottleneck), and split-K runs over CONTIGUOUS page
 chunks of PPS = max(PPS_MIN, ceil(cnt/SPLIT)) pages (PPS_MIN = 4 at bs=1,

@@ -28,14 +28,14 @@ tests/run.sh 1 -m serving -x      # only the end-to-end engine gates, stop on fi
 tests/run.sh 1 tests/test_kernels.py::test_cuda_topb_byte_eq_triton
 ```
 
-First arg is the GPU index (default **1** = the GPU granted on `h200x4-04`); the
-rest pass straight to pytest. The hand-CUDA Hopper kernels build once via
+The first argument is the GPU index (default **1**); remaining arguments
+pass straight to pytest. The hand-CUDA Hopper kernels build once via
 `cpp_extension` (~2-3 min each) at first use and are then disk-cached under
 `/tmp/kvcomp_cache24`; the session warmup fixture pays that cost up front and
 skips a gate cleanly if a build fails (never a hard error).
 
-`run.sh` sets the canonical container env (the block from
-`scratch_dram_repro/run_eq.sh`) plus `$KVCOMP_ROOT/src` on `PYTHONPATH` so
+`run.sh` sets the container environment and adds `$KVCOMP_ROOT/src` to
+`PYTHONPATH` so
 `import locks` resolves. It requires the node-local vLLM stack at
 `/tmp/kvcomp_vllm24` and the RULER-16K llama3.1-8B dataset for the serving gates
 (both auto-skip if absent).
@@ -110,10 +110,8 @@ requests) + a **high bitwise majority** + exact **determinism**.
 - `use_cuda` is driven through `LOCKS_CONFIG` JSON (`{"variant":"fast","budget":…,
   "use_cuda":true/false}`), the same single-source-of-truth `LocksConfig` the
   plugin builds at `register()`.
-- The references in `_kit.py` are the SAME ones the LOCKS build agents validated
-  in `scratch_r8b/validate_selection.py` and `scratch_r8c/test_decode_kernel.py`,
-  factored into one place (no blind duplication).
+- `_kit.py` contains the shared selection and attention references.
 
-> `tests/distributed/` is a **separate** agent's tree — not owned or run by this
-> suite. Run this suite with `-m 'kernels or edge or serving'` (or a `tests/test_*.py`
-> path) to keep the two independent.
+The tensor-parallel tests in `tests/distributed/` use a separate runner.
+Use `-m 'kernels or edge or serving'` or a `tests/test_*.py` path to run only
+the single-GPU suite.

@@ -127,14 +127,8 @@ def test_cuda_score_is_deterministic(require_gpu, locks_importable, cuda_score):
     ``st.score`` and ``st.score_h`` are allocated ``torch.empty`` and the
     kernels write ONLY [0, n_sel_hi) (the tail is scratch that no consumer
     reads, see ``select_cuda.nrmtopb_select_kernel``: ``score[sbase + i]`` under
-    ``i < n_sel_hi``).  The pre-2026-07-22 version of this gate zeroed the whole
-    buffer BETWEEN the two calls, so its full-tensor ``torch.equal`` compared
-    the kernel output against whatever the caching allocator had left in the
-    never-written tail -- it passed in isolation and failed once earlier gates
-    had dirtied the pool (measured: 192 differing elements, ALL outside
-    [0, n_sel_hi), zero inside; ours_doc/SUITE_NUMERIC_2026-07-22.md).  Zero
-    before EVERY call instead (the ``test_tailopt._run_sel`` convention): the
-    full-tensor bitwise comparison is then honest AND still full-tensor."""
+    ``i < n_sel_hi``).  Zero the buffers before each call so the full-tensor
+    comparison does not depend on uninitialized scratch contents."""
     case = kit.build_r8_case(seq_lens=[900, 1200], seed=7)
     kit.stage_a_build_derive(case)
     nsh = case.st.n_sel_hi[:case.n_req].tolist()
@@ -337,8 +331,7 @@ TAIL_SEQS = [
     ("short_row", [768, 8]),             # 8 < page -> clamps to page 0
 ]
 
-# rki4 requantization band for the page score.  DERIVED (2026-07-22,
-# ours_doc/SUITE_NUMERIC_2026-07-22.md), NOT relaxed to make a red test green:
+# Page-score tolerance accounts for summary requantization:
 #
 #   * rki4 stores the rank-8 basis V as int4 with per-column step
 #     s_V = absmax_d(V[:,r])/7, so round-to-nearest costs |dV| <= absmax(V)/14

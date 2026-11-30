@@ -16,23 +16,22 @@ Sharding granularity:
   * EXISTING runners (longbench, ruler: many subsets/tasks): subset-level
     sharding — the config's subsets are striped across all GPUs (the
     scripts/*_v1.sh pattern). longbench-v2 has a single unit and its runner
-    (unmodified, per repo policy) has no --record-slice: it runs one engine
-    per config (known gap, documented in ours_doc/BENCH_MATRIX.md).
+    has no --record-slice option: it runs one engine per configuration.
 
 Runs on the GPU node's HOST python3 (3.9, stdlib only); every unit of work is
 executed inside the container via scripts/container_exec.sh with the
-canonical /tmp/kvcomp_vllm24 env block (CLAUDE.md / HANDOFF_V2 §5).
+/tmp/kvcomp_vllm24 environment defined below.
 
 Usage (from the repo root on a GPU node):
-  scripts/bench_matrix.sh math500      --configs fullkv,dyn-topp95 --limit 10
-  scripts/bench_matrix.sh aime         --configs fullkv,dyn-topp95
-  scripts/bench_matrix.sh ruler        --ruler-length 16384 --fraction 0.1
-  scripts/bench_matrix.sh longbench    --fraction 0.1
-  scripts/bench_matrix.sh longbench-v2 --fraction 0.1
-  scripts/bench_matrix.sh scbench      --limit 4 --scbench-tasks scbench_kv
-  scripts/bench_matrix.sh swebench     --limit 10
+  python3 scripts/bench_matrix.py math500      --configs fullkv,dyn-topp95 --limit 10
+  python3 scripts/bench_matrix.py aime         --configs fullkv,dyn-topp95
+  python3 scripts/bench_matrix.py ruler        --ruler-length 16384 --fraction 0.1
+  python3 scripts/bench_matrix.py longbench    --fraction 0.1
+  python3 scripts/bench_matrix.py longbench-v2 --fraction 0.1
+  python3 scripts/bench_matrix.py scbench      --limit 4 --scbench-tasks scbench_kv
+  python3 scripts/bench_matrix.py swebench     --limit 10
   # custom config: KVCOMP env passthrough
-  scripts/bench_matrix.sh ruler --configs custom --custom-tag dyn-w32 \
+  python3 scripts/bench_matrix.py ruler --configs custom --custom-tag dyn-w32 \
       --extra-env "KVCOMP_DYN_TABLE=topp;KVCOMP_DYN_TOPP=0.95" --window-pages 32
 
 Results land in the standard per-runner leaves
@@ -56,7 +55,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 # --------------------------------------------------------------------------- #
-# Canonical container env block (HANDOFF_V2 §5; lbv2_v1.sh / ruler32k_v1.sh)    #
+# Container environment                                                     #
 # --------------------------------------------------------------------------- #
 ENV_BLOCK = r"""
 export HOME=/tmp/kvcomp_home; mkdir -p /tmp/kvcomp_home /tmp/kvcomp_cache24/triton
@@ -98,7 +97,6 @@ SCBENCH_TASKS = ["scbench_kv", "scbench_prefix_suffix", "scbench_vt",
 # bench -> (runner, default max_num_seqs, record-sliceable?)
 # max_num_seqs defaults: short-context reasoning benches run big batches
 # (prompt ~0.3K, KV grows at decode); 32K+ context benches are KV-bound.
-# Measured saturation numbers live in ours_doc/BENCH_MATRIX.md.
 BENCHES = {
     "math500":      ("vllm/integration/run_reasoning_vllm.py", 32, True),
     "aime":         ("vllm/integration/run_reasoning_vllm.py", 32, True),

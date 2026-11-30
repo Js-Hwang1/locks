@@ -1,4 +1,4 @@
-"""PrefillLease -- leased-KV chunked prefill (LOCKS_KERNEL_REDESIGN.md v2 3.4).
+"""PrefillLease -- leased-KV chunked prefill.
 
 THE PROBLEM (kills the old ``_prefill_konly``): with a K-only engine cache
 (mem_k_only) chunk k's prefill attention must read the ENTIRE prefix K/V, but

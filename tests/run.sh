@@ -8,10 +8,9 @@
 #   tests/run.sh 1 -m 'not serving'   # everything except the slow engine gates
 #   tests/run.sh 1 tests/test_serving_single.py -x
 #
-# First arg is the GPU index (default 1 = the GPU granted on h200x4-04); the
-# rest are passed straight through to pytest. Env block is the canonical one
-# from scratch_dram_repro/run_eq.sh + $KVCOMP_ROOT/src on PYTHONPATH (for
-# `locks`). The hand-CUDA kernels build once (~2-3 min) at first use and cache.
+# The first argument is the GPU index (default 1); the rest go to pytest.
+# The container environment adds $KVCOMP_ROOT/src to PYTHONPATH for `locks`.
+# CUDA kernels build once (~2-3 min) at first use and are cached.
 set -u
 cd "$(dirname "$0")/.."
 

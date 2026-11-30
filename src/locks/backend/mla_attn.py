@@ -15,7 +15,7 @@ so PREFILL is byte-identical to stock MLA (TTFT parity).
 Config comes from :class:`LocksConfig` (``_runtime.get_config()``), NOT the
 environment. Supported: the ``fast`` variant with a fixed page budget
 (``budget_pages`` or ``budget``). The mem tier and adaptive per-head coverage are
-GQA-only for now (coverage on the latent union is a follow-up). Selection uses the
+GQA-only; adaptive coverage is not implemented for the latent union. Selection uses the
 local rank-``r8_rank`` summary (the deployed method); FullKV = ``LOCKS_DISABLE=1``
 (register() stays inert -> stock MLA backend).
 """
@@ -62,9 +62,8 @@ def _budget_pages(cfg, n_pages: int) -> int:
         return max(1, math.ceil(cfg.budget * n_pages))
     raise RuntimeError(
         "LOCKS MLA path requires a fixed budget: set 'budget_pages' (pages) or "
-        "'budget' (fraction) in LOCKS_CONFIG. Adaptive coverage on MLA is a "
-        "follow-up (the GQA flagship coverage arm is not ported to the latent "
-        "union).")
+        "'budget' (fraction) in LOCKS_CONFIG. Adaptive coverage is not "
+        "implemented for MLA.")
 
 
 class LocksMLAImpl(TritonMLAImpl):

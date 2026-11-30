@@ -157,45 +157,14 @@ def _seq_lens_host(cam):
 _SPLIT = 128
 
 
-# --------------------------------------------------------------------------- #
-# Prefill-overlapped summary build.  DEFAULT OFF -- and the measurement says so. #
-# --------------------------------------------------------------------------- #
-# The summary build was expected to be "fully hideable" under prefill compute.
-# It is not, and the reason is that prefill compute is BUSY, not IDLE.  Measured
-# (Llama-3.1-8B, bs=1, clse, budget .1, full cudagraphs, sequential same-GPU runs
-# on an RTX PRO 6000 Blackwell; scratch_prefill_overlap/OVERLAP_REPORT.md).  Note
-# t(1) is PREFILL ONLY -- vLLM samples token 1 off the prefill forward -- so the
-# serialized build lives in t(2)-t(1), the FIRST DECODE STEP:
-#
-#                          t(1) TTFT      t(2)-t(1)        t(2)
-#   8K   1 chunk   ser      383.8          42.6           425.4
-#   8K   1 chunk   overlap  408.8 (+25.0)  19.2 (-23.4)   427.7 (+2.2)
-#   8K   4 chunks  ser      390.4          37.6           427.8
-#   8K   4 chunks  overlap  412.4 (+21.9)  12.9 (-24.7)   425.4 (-2.4)
-#   32K  default   ser     2244.3         110.1          2357.1
-#   32K  default   overlap 2334.8 (+90.5)  25.0 (-85.1)  2359.5 (+2.4)
-#
-# The overlap removes the build from the first decode step exactly as designed
-# (with chunked prefill, completely: 12.9 ms == the dense first-decode step).
-# But the prefill forward absorbs ~NONE of it: Delta(t(1)) == -Delta(first decode)
-# to within 2.4 ms at every point, so t(2) -- the user-visible total -- is
-# CONSERVED.  A saturated GPU cannot hide work; concurrency just time-slices it.
-#
-# So this is an INTER-TOKEN-LATENCY lever, not a total-latency one: it converts a
-# per-request 25 ms (8K) / 97 ms (32K) stall at token 2 into an equal addition to
-# TTFT.  Since LOCKS's headline claim is "prefill is untouched, TTFT = parity",
-# the default stays OFF, which is byte-for-byte the legacy path.  Set
-# LOCKS_PREFILL_OVERLAP=1 when p99 inter-token latency matters more than TTFT.
-#
-# LOCKS_PREFILL_OVERLAP=1   enable the side-stream prefill build
-# LOCKS_OVERLAP_DELAY_MS=X  inject an X-ms GPU stall at the head of every
-#                           side-stream fire.  RACE TEST ONLY: with the fence in
-#                           place the decode still reads complete summaries (just
-#                           later); it exists so the fence can be SHOWN to be
-#                           load-bearing.
-# LOCKS_OVERLAP_NO_FENCE=1  drop the event wait.  RACE TEST ONLY -- the decode is
-#                           then allowed to read a half-written summary.  Never
-#                           set this outside scratch_prefill_overlap.
+# Optional prefill-overlapped summary construction, disabled by default.
+# Building summaries on a side stream can shorten the first decode step
+# while increasing TTFT if prefill already saturates the GPU. It does not
+# necessarily reduce total latency.
+# LOCKS_PREFILL_OVERLAP=1 enables the side-stream build.
+# LOCKS_OVERLAP_DELAY_MS adds a stall for dependency testing.
+# LOCKS_OVERLAP_NO_FENCE=1 removes the event wait for race testing only;
+# do not enable it in serving or accuracy measurements.
 _OVERLAP = os.environ.get("LOCKS_PREFILL_OVERLAP", "0") == "1"
 # LOCKS_FORCE_FULL_REFRESH=1 -- DIAGNOSTIC ONLY (2026-07-22). Bypasses the
 # refresh-skip gate entirely and rebuilds every settled page of every row from
@@ -293,8 +262,7 @@ class _PrefillOverlap:
         graph-break.  (An ``nn.Module`` forward hook on the ``Attention`` module
         would NOT be: dynamo inlines module hooks into the traced graph.)
 
-        REBIND-ON-REINSTALL (2026-07-17, approved fix; SELECT_KERNEL_
-        CAMPAIGN.md section 9): vLLM constructs the metadata builder TWICE
+        Rebind on reinstall: vLLM constructs the metadata builder twice
         (profiling-phase cache config, then the real one).  The wrapper
         therefore resolves its target overlap through ``impl._locks_ov_target``
         AT CALL TIME instead of closing over the installing instance; a later
@@ -578,26 +546,10 @@ class LocksMetadataBuilder(FlashAttentionMetadataBuilder):
                 raise RuntimeError(
                     "locks mem: enable_prefix_caching is unsupported (a cache "
                     "hit resumes with prior context the lease never saw)")
-            # mns>1 FENCE LIFTED (2026-07-20, GH200 live-engine resolution):
-            # the historical "V-corruption" was a PROTOCOL ARTIFACT of the
-            # fast-vs-mem matched-mns gate -- at MIXED prefill+decode steps
-            # the FAST arm delegates the whole batch to stock DENSE
-            # attention (impl guard max_query_len != 1) while mem batch-
-            # splits and stays SPARSE, so the two arms compute different
-            # attended sets exactly at those windows and their tokens
-            # legitimately diverge (first decode of the first finisher =
-            # the observed req-0/position-1 signature).  Mem itself is
-            # PROVEN consistent by three independent identities on this
-            # box: mem-mns1 vs mem-mns4 TOKEN-IDENTICAL (the corrected
-            # self-consistency gate), budget=1.0 fast-vs-mem TOKEN-
-            # IDENTICAL (tier bytes exact), and I1-I4 asserts green under
-            # LOCKS_TIER_ASSERT.  The control confirms the mechanism:
-            # fast-mns1 vs fast-mns4 diverges the same way (fast changed
-            # function, not mem).  Regression gate going forward =
-            # scratch_mem_rki4/sys_eq_amass.py compared MEM-vs-MEM across
-            # mns (self-consistency), not fast-vs-mem.  The fast arm's
-            # mixed-window dense delegation stands recorded as a FAST-arm
-            # semantic inconsistency (paper note).
+            # Check offloaded serving across batch sizes using the same attention
+            # policy. A resident comparison is valid only when both paths attend
+            # the same pages, including during mixed prefill/decode batches.
+            # LOCKS_TIER_ASSERT checks tier invariants.
             pass
         # mem-v/mem-kv: the DRAM tier is built lazily at first build (needs
         # num_gpu_blocks) and its per-step stage/flush lifecycle runs OUTSIDE the
@@ -1234,7 +1186,7 @@ class LocksMetadataBuilder(FlashAttentionMetadataBuilder):
                 # inside the forward AFTER this host prologue, so at
                 # cur % page == 0 the finalized page's last row is not yet
                 # in the cache and its summary would carry one stale row
-                # forever (confirmed 6/6, scratch_offbyone/). At
+                # forever. At
                 # cur_st % page == 0 (== cur % page == 1 on this branch, where
                 # every row has query_len 1), fin1 = sl//page - 1 addresses
                 # the same page, now settled, on the same step it first

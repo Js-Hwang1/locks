@@ -91,11 +91,11 @@ merge, and a full-D-per-warp fused layout were tried and LOST (barrier /
 occupancy / register cost); a bf16 P.V was neutral (behind ``-DPV_BF16``).
 
 P2 (2026-07-10): compile-time TEMPLATE AXES (GTILE in {4,8,16}, DMAX in
-{128,256}, PAGE in {16,32}; LOCKS_KERNEL_REDESIGN.md 3.8) via host-side static
+{128,256}, PAGE in {16,32}) via host-side static
 specialization: one load_inline build per axis tuple, chosen from the model
 config at dispatch (``_gtile_for``/k-view shape); every instantiation of the
 3.8 roster map compiles and is bitwise vs the shape-generic Triton reference
-(scratch_p2/gate_refactor.py). locks_decode_split2, the v1 CUDA merge and
+against the reference. locks_decode_split2, the v1 CUDA merge and
 merge2 were DELETED (measured losers; ONE merge design: Triton merge below
 the fused threshold, smem-folded combine in the fused kernel at bs >= 8).
 CUDA-vs-Triton routing lives in backend/_runtime.py (_DECODE_TABLE, in-situ
@@ -125,7 +125,7 @@ _CUDA_SRC = r"""
 #include <cuda_runtime.h>
 #include <ATen/cuda/CUDAContext.h>
 
-// ---- compile-time TEMPLATE AXES (LOCKS_KERNEL_REDESIGN.md 3.8) ----------- //
+// ---- compile-time TEMPLATE AXES ----------- //
 // Host-side static specialization: one load_inline build per (GTILE, DMAX,
 // PAGE) tuple (plus the launch knobs below), selected once from the model
 // config.  No runtime fallback branches; the launchers TORCH_CHECK the shape.
@@ -352,9 +352,6 @@ __global__ __launch_bounds__(WARPS * 32) void locks_decode_split(
 
   // ---- prime the cp.async ring -------------------------------------------- //
   int nq = j1 - j0;
-  // (PPS1_DIRECT, the bs=1 single-page ring bypass, was removed 2026-07-21,
-  // cleanup Wave 3a; refuted in the box campaign ledger.  See
-  // ours_doc/REFUTED_ARMS_INDEX.md; recover from tag pre-cleanup-2026-07-21.)
   int prol = min(NSTAGE - 1, nq);
   for (int s = 0; s < prol; ++s) { load_page(j0 + s); cp_commit(); }
   for (int s = prol; s < NSTAGE - 1; ++s) cp_commit();   // dummy groups
@@ -571,7 +568,7 @@ __global__ __launch_bounds__(WARPS * 32) void locks_decode_split(
 // The wave ring waits at depth FWAVES-2 and prefetches FWAVES-1 ahead; at
 // FWAVES=1 the current wave is consumed unwaited (P2 measured: max|d| ~1e-2
 // garbage at 128K/bs6, wedged at 16K/bs51). Assert the precondition; the
-// config does not exist (handoff rule 0.4.5).
+// configuration is unsupported.
 static_assert(FWAVES >= 2, "FWAVES < 2 races the wave ring");
 #define WFT   (WARPS_F * 32)
 #define NPG   (WARPS_F / 4)              // page-groups in flight (page parallelism)
@@ -1072,34 +1069,11 @@ def _tier_pack(vsource):
 
 
 _MODS: dict = {}
-# Split-K cp.async ring depth.  The Hopper default is 6; on sm_120 that is a
-# 1.5-1.8x LOSS and the right answer is 2.  This is an OCCUPANCY effect, not an
-# instruction one: the CTA's dynamic smem is (16*DMAX + 2*NSTAGE*PAGE*SSTRIDE)*2,
-# so NSTAGE=6 costs 56,320 B.  Hopper has 227 KB of smem per SM and still fits 4
-# such CTAs; sm_120 has 100 KB and fits exactly ONE, which cannot hide this GPU's
-# 372 ns DRAM latency.  NSTAGE=2 (21,504 B) restores 4 CTAs/SM.
-# MEASURED on b40x4-01 (scratch_sm120/decode_tune.json, CUDA-graph replay,
-# ctx=16K, bud=0.1, warps=4, at the shipped adaptive split):
-#   bs1 (eff_split=64): NSTAGE 6 -> 18.49 us | NSTAGE 2 -> 12.59 us  (1.47x)
-#   bs4 (eff_split=16): NSTAGE 6 -> 32.83 us | NSTAGE 2 -> 18.51 us  (1.77x)
-# (Do NOT read those us as a DRAM-roofline fraction: at bs<=16/16K the selected
-# KV is 27-110 MB and this part has a 128 MB L2, so the replayed microbenchmark
-# is L2-resident.  The NSTAGE ratio is still a fair A/B -- identical footprint
-# on both arms.  scratch_sm120/l2_dispatch.json has the L2-vs-DRAM curve.)
-# P2 H200 RE-SWEEP (2026-07-10) SUPERSEDES the old Hopper NSTAGE=6 default:
-# graph-replay min-of-windows at the 2048-token operating point (n_kv=8, G=4,
-# B=16, scratch_p2/results/{16k_bs1,128k_bs1,128k_bs6}.json, all candidates
-# bitwise-gated vs the ns6/w4 build) shows NSTAGE=2 + WARPS=2 wins EVERY
-# swept (nstage, warps, pps) cell on H200 too:
-#   16K/bs1:  ns2/w2/pps1 split  8.96 us vs shipped ns6/w4/pps4 14.30 (1.60x)
-#   128K/bs1: ns2/w2/pps1 split  8.96 us vs shipped 14.15
-#   128K/bs6: ns2/w2/pps4 split 41.11 us vs shipped 55.45 (1.35x)
-# Mechanism: at the swept pps (1-4) the deep ring never fills (prologue-only)
-# while NSTAGE=6's smem (56 KB) halves resident CTAs; the 8.4 MB-scale gather
-# wants ~1024 CTAs in flight (p3_gather_h200.log), i.e. MORE CTAs, not a
-# deeper per-CTA pipeline. NSTAGE=2 (21.5 KB) doubles CTAs/SM on H200 as on
-# sm_120. The CUDA-vs-Triton routing itself lives in backend/_runtime.py
-# (_DECODE_TABLE, in-situ-decided); these are the tuned CUDA-path constants.
+# Split-K pipeline depth trades latency hiding against shared-memory
+# occupancy. A two-stage ring reduces shared memory per CTA and suits
+# small pages-per-split values, where a deeper ring is mostly unused.
+# CUDA-vs-Triton dispatch is handled by backend/_runtime.py; the values
+# below tune only the CUDA path.
 _DEFAULT_NSTAGE = int(os.environ.get("LOCKS_CUDA_NSTAGE", "2"))
 _DEFAULT_PVBF16 = bool(int(os.environ.get("LOCKS_CUDA_PVBF16", "0")))
 
@@ -1109,12 +1083,9 @@ _DEFAULT_PVBF16 = bool(int(os.environ.get("LOCKS_CUDA_PVBF16", "0")))
 # for that arch until a race runs there).
 _DEFAULT_WARPS = int(os.environ.get(
     "LOCKS_CUDA_WARPS", "4" if _arch.is_blackwell_sm120() else "2"))
-# Fused-decode page-groups x 4 D-warps (total warps/CTA); must be a multiple
-# of 4. P2 H200 re-sweep at the fused kernel's home corner (16K/bs51, 428 MB
-# selected, scratch_p2/results/16k_bs51.json): WARPS_F=12 (NPG=3) wins,
-# 209.2 us vs the shipped 16's 267.6 (1.28x); the 428 MB-scale gather wants
-# FEW fat streams (S=2-4 peak, p3_gather_bsmax.log) and smaller smem
-# (81 KB -> 2 CTAs/SM). sm_120 keeps its shipped 16.
+# Fused decode uses four dimension warps per page group. The warp count
+# must be a multiple of four. Hopper uses 12 warps to limit shared-memory
+# usage; sm_120 uses 16.
 _DEFAULT_WARPSF = int(os.environ.get(
     "LOCKS_CUDA_WARPSF", "16" if _arch.is_blackwell_sm120() else "12"))
 # Fused-decode K/V wave-ring depth (2 = double buffer).  3/4 were MEASURED
@@ -1194,9 +1165,8 @@ def _get(nstage: int = None, pvbf16: bool = None, warps: int = None,
          dmax: int = 128, page: int = 16):
     """Build (once per config, hash-cached) and return the extension, or None.
 
-    (gtile, dmax, page) are the compile-time TEMPLATE AXES of
-    LOCKS_KERNEL_REDESIGN.md 3.8 (host-side static specialization; the
-    launchers TORCH_CHECK shape against the build). The launch knobs
+    (gtile, dmax, page) select the compile-time specialization.
+    Launchers check that runtime shapes match the build. The launch knobs
     (nstage/warps/warpsf/fwaves) stay sweepable per build."""
     if nstage is None:
         nstage = _DEFAULT_NSTAGE
@@ -1284,7 +1254,7 @@ def sparse_paged_decode_batched_cuda(q: torch.Tensor, kv_cache: torch.Tensor,
     if mod is None:
         raise RuntimeError("locks_decode_cuda extension unavailable")
     # CUDA path likes finer split-K than the Triton default (more CTAs to
-    # cover the gather latency). P2 H200 re-sweep (scratch_p2/results/):
+    # cover the gather latency). H200 measurements:
     # bs1 pps 1 (split 8.96 vs 14.41 @pps4 with ns2/w2), bs>1 pps 4 (128K/bs6
     # 41.11 vs 44.97 @pps8); if the allocated split slots cannot reach pps 1
     # the kernel's max(cdiv(cnt, split), pps_min) degrades it gracefully.
@@ -1301,13 +1271,8 @@ def sparse_paged_decode_batched_cuda(q: torch.Tensor, kv_cache: torch.Tensor,
     V_SRC = vsource.SRC_ID
     tier_pack = _tier_pack(vsource)
 
-    # split2 (last-CTA folded merge), the v1 CUDA warp-merge and merge2 (the
-    # TAIL-OPT 4-unit merge) were DELETED in P2 (LOCKS_KERNEL_REDESIGN.md 4.0
-    # survival map): all three are measured losers whose numbers stay recorded
-    # in ours_doc (split2 30.6us vs 17.6 split+merge vs 11.7 Triton at bs1/16K;
-    # merge2 loses at large ctx and bs1, its narrow bs>=4/16K win was +0.07us).
-    # ONE merge design below the fused threshold: the Triton merge; the fused
-    # decode (bs >= LOCKS_CUDA_FUSED_MINREQ) folds the combine in smem.
+    # Below the fused threshold, use split attention followed by the Triton
+    # merge. The fused decode combines partials in shared memory.
     mod.decode_split(
         q, k_view, v_ptr, block_table, st.page_table, st.page_cnt, seq_lens,
         st.m_part, st.l_part, st.acc_part, float(scale),

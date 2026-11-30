@@ -31,9 +31,8 @@ EXACTLY:
     [b-1], the same value ``tl.sort`` yields.  ``b`` is clamped to ``[1,n_sel]``;
     the -inf pad Triton sorts to the tail is never the b-th largest (b<=n_sel) so
     it is simply not scanned here.
-  * keep(page): DETERMINISTIC EXACT-B (user ruling 2026-07-20; the old
-    threshold-tie rule "ties at tau all kept, count can exceed b" is
-    ABOLISHED).  Selectable kept = the g pages STRICTLY above tau plus
+  * keep(page): deterministic exact-b selection. Keep the g pages strictly
+    above tau plus
     exactly quota = b - g pages EQUAL to tau, lowest page index first
     (count-and-demote in the smem cache; global scores untouched), so the
     selectable count == b BY CONSTRUCTION, every step, plus always =
@@ -50,9 +49,8 @@ the bucket scan.  Loop bounds / smem sizes come from ``P_PAD`` (a stable launch
 constant for a given state), so the launch config is fixed.
 
 Fixed launch shapes (grid = (n_req, n_kv), block = 512 by default, override with
-LOCKS_TOPB_BLK), host-sync-free, allocation-free -> FULL CUDA-graph safe (verified
-by a capture/replay test in ``scratch_topb/``).  Self-contained ``load_inline``
-build (sm_90a, hash-cached).
+LOCKS_TOPB_BLK), with no host synchronization or allocation during replay.
+The kernel supports CUDA graphs and uses a hash-cached ``load_inline`` build.
 """
 from __future__ import annotations
 
@@ -280,8 +278,7 @@ __global__ void topb_select_kernel(
             // yields the IDENTICAL kept set through the unchanged float
             // compare, so the remaining radix passes cannot change anything.
             // On clustered attention scores this fires at pass 2-3 for most
-            // steps (the radix was 4.3us of topb's 8.8us at bs1/16K;
-            // scratch_deepopt2/topb_probe.py).
+            // steps, reducing the number of refinement passes.
             if (k == s_cb)
                 break;
             kmask  |= 0xFFu << shift;
@@ -294,14 +291,8 @@ __global__ void topb_select_kernel(
         return;
     }
 
-    // DETERMINISTIC EXACT-B (user ruling 2026-07-20: threshold-tie
-    // semantics abolished).  g = #(selectable > tau), E = #(== tau);
-    // post-radix E >= b-g always and E == b-g unless true fp32 collisions
-    // at tau (measure-zero), so the common path is byte-identical; on
-    // overflow the highest-page-index equals beyond quota are demoted to
-    // -inf IN THE SMEM CACHE ONLY (ascending serial walk = deterministic;
-    // the global score output is untouched) and the unchanged keep test
-    // below then yields EXACTLY b selectable pages, always.
+    // Exact-b tie handling keeps pages above tau, then fills the remaining
+    // quota with equal-score pages in ascending page-index order.
     __shared__ int s_gt_eb, s_eq_eb;
     if (tid == 0) { s_gt_eb = 0; s_eq_eb = 0; }
     __syncthreads();
@@ -964,8 +955,8 @@ void nrmtopb_select_cuda(torch::Tensor score_h, torch::Tensor hmax,
 //     (ascending page order preserved) instead of the smem ELS scan.
 // Output contract: page_table AND page_cnt AND score byte-identical to
 // nrmtopb_select_kernel has_hm=1 (gated over random draws + tie bands +
-// all-equal + underflow-to-+0 at 16K/32K shapes:
-// scratch_qgemv/probe_sel_v2.py).  Assumes NaN-free score_h (deployed
+// all-equal + underflow-to-+0 at 16K/32K shapes).
+// Assumes NaN-free score_h (deployed
 // assumption).  Env: LOCKS_SEL_V2=1 routes (default 0 = deployed kernel),
 // LOCKS_SEL_V2_BLK block size (default 256).
 // ======================================================================== //
@@ -1026,9 +1017,9 @@ __global__ __launch_bounds__(MAXBLK) void nrmtopb_select_v2_kernel(
     // outputs (score_h + hmax).
     asm volatile("griddepcontrol.wait;" ::: "memory");
 #ifdef LOCKS_FIXC
-    // FIX-C (session-P lever 1): release PSS dependents at ENTRY.  The
+    // FIX-C: release PSS dependents at ENTRY.  The
     // deferred [kv_gemv_nf -> rope_and_cache_fixc] pair launches under
-    // this 4-CTA kernel's window (128 idle SMs; session-P probe 4).  They
+    // this 4-CTA kernel's window (with idle SMs available).  They
     // consume NOTHING this kernel writes; the plain decode split behind
     // them still waits on full completion of all three.  The deployed
     // drain-site trigger at the kernel tail becomes a no-op second fire.
@@ -1754,9 +1745,6 @@ void nrmtopb_select_v2_cuda(torch::Tensor score_h, torch::Tensor hmax,
                 ",", grid.y, ") blk=", BLK, " smem=", smem);
 }
 
-// (nrmtopb_pp_kernel + launch + maxblocks, the sm_120-only cooperative
-// page-parallel selector, removed 2026-07-21 with the sm_120 lane; see
-// ours_doc/REFUTED_ARMS_INDEX.md, tag pre-cleanup-2026-07-21.)
 
 
 // ======================================================================== //
@@ -1764,8 +1752,8 @@ void nrmtopb_select_v2_cuda(torch::Tensor score_h, torch::Tensor hmax,
 // nrmtopb chain for LONG-CONTEXT low-batch, where the fused kernel's O(P)
 // phases (has_hm=0 max sweep + nrm exp-sum + radix pass-0 scan) serialize
 // inside 1 CTA/(req,kv-head) = 8 CTAs at bs1 (6% of an H200).  The sm_120
-// cooperative pp kernel loses to ~11 grid.sync x ~1.3us (KERNEL_OPT_HANDOFF
-// section 3); kernel BOUNDARIES are the sync here instead (2 extra launches,
+// cooperative page-parallel kernel pays for repeated grid synchronization.
+// Kernel boundaries provide synchronization here instead (2 extra launches,
 // ~0.5-0.8us each in-graph).  The score kernel is UNTOUCHED (the hmax
 // atomicMax handshake is a measured H200 pipe regression; the per-(g) maxima
 // come from a page-parallel partial-max kernel instead).
@@ -1907,7 +1895,7 @@ __global__ void sel_nrm_hist_kernel(
         if (lh[b]) atomicAdd(&gh[b], lh[b]);           // one merge/CTA/bin
 }
 
-// FLAT-MASS combine (doc 18): score_h holds raw per-head MASSES (shifted
+// FLAT-MASS combine: score_h holds raw per-head MASSES (shifted
 // exps) instead of LSE values; the exact combine weight is 1/pmax_g (the
 // identity e^{K-hm} = 1/pmax). This kernel is sel_nrm_hist with the exp
 // replaced by one FMA per element; hist semantics unchanged. gflag gets a
@@ -1982,7 +1970,7 @@ __global__ void sel_nrm_flat_kernel(
         if (lh[b]) atomicAdd(&gh[b], lh[b]);
 }
 
-// FLAT K update (doc 18d): K'[i] = K[i] + log(pmax_i) + SLACK, from the
+// FLAT K update: K'[i] = K[i] + log(pmax_i) + SLACK, from the
 // gpmax buffer sel_pmax just filled. One tiny launch per layer per step.
 __global__ void flat_k_update_kernel(
     float* __restrict__ K, const float* __restrict__ gpmax,
@@ -2622,26 +2610,6 @@ __global__ void sel_scatter_kernel(
     }
 }
 
-// (The PARALLEL sel_tau (tau_pp), WF1 (sel_wf) and WF2 (sel_wf2) fused arms
-// were removed 2026-07-21, cleanup Wave 3a: tau_pp measured 2.3x worse than
-// ship at 256K; WF1/WF2 kernel-win did not survive E2E.  Mechanisms in
-// ours_doc/REFUTED_ARMS_INDEX.md; recover from tag pre-cleanup-2026-07-21.)
-// ======================================================================== //
-// TAUC (opt-in LOCKS_SEL_TAUC=1): tau from the EXISTING pass-0 ghist + ONE
-// page-parallel candidate compaction + a tiny single-CTA finish.
-// The shipped single-CTA sel_tau re-scans ALL of score[] from global up to
-// 3x on a (R, n_kv) grid (ncu h8selncu 2026-07-16 @1M: 46.9us of the 83.5us
-// select chain, grid=4 CTAs, dram 0.5%, long_scoreboard 20.8 -- the TOP
-// artificial bottleneck of the whole decode chain). TAUC: digit 0 needs NO
-// scan (ghist IS the digit-0 histogram); ONE page-parallel scan compacts the
-// boundary-bin candidates (avg n_sel/256) into gkbuf, whose keepscan
-// lifetime starts strictly later in-stream; digits 1-3 refine over the
-// compacted values only. BYTE-IDENTICAL tau: same radix, integer bin counts
-// are order-free, and the compact buffer ORDER is irrelevant (only counts
-// are consumed). gstate[group*4] = {prefix, cand_count(atomic), k, done}.
-// FINFIX pick0: verbatim pick0 plus the ghist2 zeroing prologue (256 ints
-// per group over the warp) so the compact_fx digit-1 histogram needs no
-// separate memset launch.
 __global__ void sel_tauc_pick0_fx_kernel(
     const int* __restrict__ nsh, const int* __restrict__ bfix,
     const int* __restrict__ ghist, int* __restrict__ gstate,
@@ -2752,7 +2720,7 @@ __global__ void sel_tauc_pick0_kernel(
     }
 }
 
-// --- FINFIX (doc 27, 2026-07-18): de-serialized tauc tail ------------------
+// --- FINFIX: de-serialized tauc tail ------------------
 // compact_fx: verbatim candidate SET semantics; the per-hit global atomic
 // becomes a warp-aggregated claim (gbuf order was already nondeterministic
 // and is consumed as a set), and the accepted candidates' digit-1 bytes are
@@ -3111,7 +3079,7 @@ void sel_split_cuda(torch::Tensor score_h, torch::Tensor npg,
         (long)score_h.stride(0), (long)score_h.stride(1),
         (long)score_h.stride(2), (int)P_PAD);
     if (flat) {
-    // FLAT combine (doc 18): masses + 1/pmax weights; the exp pass is gone.
+    // FLAT combine: masses + 1/pmax weights; the exp pass is gone.
     sel_nrm_flat_kernel<<<wgrid, wblock, 0, stream>>>(
         score_h.data_ptr<float>(), nsh.data_ptr<int>(),
         gpmax.data_ptr<float>(), score.data_ptr<float>(),
@@ -3169,7 +3137,7 @@ void sel_split_cuda(torch::Tensor score_h, torch::Tensor npg,
                     gtau.data_ptr<float>(), gcut.data_ptr<int>(),
                     (int)n_sink, (int)n_kv);
             if (finfix) {
-                // FINFIX route (doc 27): pick0_fx zeroed ghist2; compact
+                // FINFIX route: pick0_fx zeroed ghist2; compact
                 // builds the digit-1 histogram there; finish digit-1 O(256).
                 sel_tauc_compact_fx_kernel<<<fgrid, (unsigned)nblk, 0, stream>>>(
                     nsh.data_ptr<int>(), score.data_ptr<float>(),
@@ -3254,7 +3222,7 @@ void flat_k_update(torch::Tensor K, torch::Tensor gpmax, int64_t Zg,
     TORCH_CHECK(gpmax.scalar_type() == at::kFloat, "gpmax");
     auto stream = at::cuda::getCurrentCUDAStream();
     if (finfix) {
-        // FINFIX (doc 27): block-per-item tree reduce, value-identical
+        // FINFIX: block-per-item tree reduce, value-identical
         // (fp max is order-exact); the one-warp shape was 7.7us of latency.
         flat_k_update_fx_kernel<<<(unsigned)n, 256, 0, stream>>>(
             K.data_ptr<float>(), gpmax.data_ptr<float>(), (int)Zg, (int)n,
@@ -3270,7 +3238,7 @@ void flat_k_update(torch::Tensor K, torch::Tensor gpmax, int64_t Zg,
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("flat_k_update", &flat_k_update,
-          "FLAT K shift update from gpmax (doc 18d)");
+          "FLAT K shift update from gpmax");
     m.def("topb_select_cuda", &topb_select_cuda,
           "static top-b page selection radix-select (Hopper sm_90a)");
     m.def("nrmtopb_select_cuda", &nrmtopb_select_cuda,
@@ -3303,16 +3271,9 @@ def _get():
     if os.environ.get("LOCKS_QFIRST_FIXC", "0") == "1":
         _cf.append("-DLOCKS_FIXC")
     _name = "locks_topb_select_cuda"
-    # SEL phase-merge opt-in (LOCKS_SEL_PMERGE=1, 2026-07-22, audit lever
-    # 3; session-P probe 7 left the lane OPEN: standalone 6.71us @16K,
-    # barrier stall 48%).  Compiles the select_v2 kernel with barriers
-    # B1/B3/B5/B7 merged away (named producer/consumer barrier for the
-    # zero/init phase; redundant warp-uniform recompute of the crossing
-    # scan / ballot resolve / chunk scan).  Selection-identical by
-    # construction; gated bitwise by probe_sel_v2.py's full battery with
-    # the flag on.  Distinct extension name keeps the shared torch-
-    # extensions cache collision-free per flag vector.  Flag unset ->
-    # define off, TU byte-identical (SASS-identity gated).
+    # LOCKS_SEL_PMERGE=1 combines redundant select_v2 barriers and uses a
+    # named producer/consumer barrier for initialization. A distinct extension
+    # name keeps compiled variants separate in the cache.
     if os.environ.get("LOCKS_SEL_PMERGE", "0") == "1":
         _cf.append("-DLOCKS_SEL_PMERGE")
         _name = "locks_topb_select_pmerge"
@@ -3350,10 +3311,8 @@ def _blk_for(P_PAD: int) -> int:
     return max(32, min(1024, (blk // 32) * 32))
 
 
-# --- LEVER-2 SELECT-V2 (2026-07-21): small-P redesign, hmax-handshake only.
-# Opt-in (LOCKS_SEL_V2=1, default 0 = the deployed radix kernel; the old path
-# is NEVER removed).  Gated bitwise vs the deployed has_hm=1 kernel by
-# scratch_qgemv/probe_sel_v2.py (random draws + tie bands + all-equal).
+# SELECT-V2 is an optional selector for small page counts with the HMAX
+# handshake. LOCKS_SEL_V2=1 enables it; the default uses the radix kernel.
 _SEL_V2_MAXP = 8192   # smem plan sized for P_PAD <= 8192 (ctx <= ~64K)
 _SEL_V2_SAID = False  # one-shot engagement sentinel (gate cells verify it)
 _SEL_V2_INERT_SAID = False   # one-shot: flag on but precondition unmet
@@ -3373,9 +3332,6 @@ def _sel_v2_blk() -> int:
     return max(64, min(1024, (blk // 32) * 32))
 
 
-# (The page-parallel cooperative selector helpers (_PP_ZMAX, _pp_enabled,
-# _ensure_pp_scratch, _pp_choose_Z) were removed 2026-07-21 with the
-# sm_120 lane; see ours_doc/REFUTED_ARMS_INDEX.md.)
 
 
 # --- P11 SELECT-SPLIT (H200 long-ctx, has_hm=0 path only) ------------------ //
@@ -3495,7 +3451,7 @@ def _ensure_split_scratch(st, n_kv: int, P_PAD: int, want_pp: bool = False):
         # {prefix, kmask, k, done} for the TAUC pick/finish chain.
         st._sp_ghist2 = torch.zeros(Gtot * 256, dtype=torch.int32, device=dev)
         st._sp_gstate = torch.zeros(Gtot * 4, dtype=torch.int32, device=dev)
-        # FLAT guard flag (doc 18): nonzero = K shift violated (checked at
+        # FLAT guard flag: nonzero = K shift violated (checked at
         # run end by the harness; in-graph there is no host branch).
         st._sp_gflag = torch.zeros(1, dtype=torch.int32, device=dev)
         st._sp_gtau = torch.zeros(Gtot, dtype=torch.float32, device=dev)
@@ -3546,13 +3502,9 @@ def sel_split_select_cuda(st, n_req: int) -> None:
     Zfin = _split_Zfin(P_PAD) if gfin else 1
     st._split_last_Zfin = Zfin
     gkbuf = st._sp_gkbuf if gfin else st._sp_ghist   # placeholder when unused
-    # TAUC: candidate-compaction tau (digit-0 from the pass-0 ghist + ONE
-    # page-parallel compact + tiny finish). DEFAULT-ON in the global-finish
-    # route since 2026-07-16 (bitwise gate PASS via gate_sel_glm.py at
-    # 64K-1M incl. bs4; chain @1M sel 50.9 -> 33.1us; SELECT_KERNEL_
-    # CAMPAIGN.md section 2). LOCKS_SEL_TAUC=0 is the explicit kill switch
-    # (tau_pp=0 compiles the legacy single-CTA sel_tau route).
-    # gkbuf doubles as the candidate buffer.
+    # The TAUC path uses page-parallel compaction and a small final reduction.
+    # It is enabled for the global-finish route. LOCKS_SEL_TAUC=0 selects the
+    # single-CTA tau path. gkbuf also serves as the candidate buffer.
     tau_pp = 2 if (gfin
                    and os.environ.get("LOCKS_SEL_TAUC", "1") != "0") else 0
     # PMAX FOLD (LOCKS_PMAX_FOLD): the score kernel emitted gpmax at its own
@@ -3560,16 +3512,12 @@ def sel_split_select_cuda(st, n_req: int) -> None:
     # nrm_hist gpmax-reduce at the folded slot count.
     fold_Zg = (int(getattr(st, "_fold_Zs", 0))
                if os.environ.get("LOCKS_PMAX_FOLD", "0") == "1" else 0)
-    # FLAT (doc 18): score_h holds masses; route the linear combine.
+    # FLAT: score_h holds masses; route the linear combine.
     _flat_on = os.environ.get("LOCKS_FLAT", "0") == "1"
-    # FINFIX (doc 27, agent-audited): de-serialized tauc tail (compact_fx
-    # digit-1 histogram into ghist2 + finish_fx O(256)/match-aggregated +
-    # block-per-item flat_k_update). TAUC route only. Opt-in until gates+
-    # matched pair pass; LOCKS_SEL_FINFIX=1 arms it.
-    # DEFAULT REVERTED 2026-07-18 (whole-ladder rule): the 1M pair won
-    # (-1.71%) but 256K REGRESSED +4.87% (tauc-tail tax without the FLAT
-    # flat_k win; mechanism post-mortem pending, doc 27e). Deploy arms
-    # enable LOCKS_SEL_FINFIX=1 at ctx >= 1M only, where the pair is green.
+    # FINFIX reduces synchronization in the TAUC tail by accumulating the
+    # digit-1 histogram during compaction and using a block-per-item update.
+    # It is opt-in because shorter contexts can regress; efficiency runs
+    # enable it only at contexts of at least 1M tokens.
     _finfix = int(tau_pp == 2
                   and os.environ.get("LOCKS_SEL_FINFIX", "0") == "1")
     # EXACT-B (2026-07-22, default ON): the page-parallel finish resolves
@@ -3599,10 +3547,10 @@ def sel_split_select_cuda(st, n_req: int) -> None:
                           st._sp_cnt_audit, int(n_req), int(n_kv),
                           int(st.sink_pages))
     if _flat_on and getattr(st, "_flat_K_cur", None) is not None:
-        # FLAT K update (doc 18d): tighten this layer's shifts from the
+        # FLAT K update: tighten this layer's shifts from the
         # per-head mass maxima sel_pmax just wrote. One tiny launch.
         # under PMAX FOLD the gpmax slots come from the score kernel's own
-        # grid z (st._fold_Zs), not the select Z (doc 27c latent-bug fix)
+        # grid z (st._fold_Zs), not the select Z
         _kzg = int(fold_Zg) if fold_Zg else int(Z)
         mod.flat_k_update(st._flat_K_cur, st._sp_gpmax,
                           _kzg, int(n_kv) * int(st.G),
@@ -3619,11 +3567,6 @@ def nrmtopb_select_cuda(st, n_req: int, has_hmax: bool = True) -> None:
     ``topb_select_cuda`` afterwards get a no-op for this step (the
     ``_topb_done`` flag), so every existing score->topb call sequence keeps
     its contract with one fewer launch."""
-    # (The PAGE-PARALLEL cooperative selector (LOCKS_PP_SELECT, sm_120-only)
-    # was removed 2026-07-21 with the sm_120 lane, user ruling; see
-    # ours_doc/REFUTED_ARMS_INDEX.md, recover from tag pre-cleanup-2026-07-21.
-    # Its structural idea -- spread pages over grid.z at low batch -- lives on
-    # in the P11 split below, which is the H200-refuted-then-relegalized form.)
     mod = _get()
     n_kv, MP = st.n_kv, st.max_pages
     P_PAD = triton.next_power_of_2(MP)
@@ -3643,40 +3586,13 @@ def nrmtopb_select_cuda(st, n_req: int, has_hmax: bool = True) -> None:
             (_split_enabled() and P_PAD >= _split_minp())
             or not fused_fits
             or _split_lowbatch(n_req, P_PAD)):
-        # Capability/regime dispatch, EXPLICIT (no-fallback rule, 2026-07-22).
-        # !! HISTORY, kept because the claim it corrects was load-bearing: an
-        # earlier version of this comment asserted the split chain is
-        # "selection-IDENTICAL to the fused kernel ... same exact-b
-        # count-and-demote".  THAT WAS FALSE.  sel_keepscan_kernel (applied at
-        # the keep test) kept `scv >= tau` with NO tie demote anywhere in the
-        # TAUC chain, so on an exact-fp32 tie AT tau this route kept a strict
-        # SUPERSET of the top-b and OVERSPENT the budget: 29/52 adversarial
-        # cases, worst case page_cnt 8193 against an invariant of 128 (the
-        # whole context at a 128-page budget).  Trigger: any page more than
-        # ~88 nats below the head max gives expf -> +0.0, so tau = +0 whenever
-        # fewer than b pages carry nonzero mass for a (layer, KV head).
-        # !! FIXED 2026-07-22 (user GO), DEFAULT ON: the tau-stage kernel now
-        # publishes an EXACT-B tie cutoff per (request, kv-head) -- gcut, the
-        # page index of the last equal-to-tau page the quota admits -- and
-        # keepscan applies `> tau || (== tau && i <= gcut)`, i.e. the same
-        # strict-> plus ascending-page-index fill capped at quota = b - #(>tau)
-        # that the ctx<=64K route uses.  Nothing is mutated (st.score stays
-        # pristine), no new launch, fixed grids -> graph-safe.  Battery
-        # scratch_qgemv/run_exactb_v2.sh split: 29/52 FAIL -> 52/52 PASS; the
-        # other four route batteries unchanged (504/104/52/52, 0 fails).
-        # Kill switch LOCKS_SEL_EXACTB=0 restores the overspending vintage
-        # (A/B pricing only).  FIELD RATE on real GLM-4-9B data, 128k and
-        # 256k bs=1, in-graph audit over 28,000 (step, layer, kv-head) units
-        # per ctx: 0 violations, max page_cnt 128 = the invariant, i.e. the
-        # defect was ADVERSARIAL-ONLY and the >=128K budget numbers already
-        # published are not contaminated.  Cost: matched A/B/A pairs at 128k
-        # and 256k are NULL (see ours_doc/EXACTB_128K_FIX.md).
-        # Evidence: ours_doc/EXACT_TOPB_VERIFICATION.md (the defect),
-        # ours_doc/EXACTB_128K_FIX.md (the fix + gates).
-        # Reasons for the dispatch, in the order tested: the manual A/B force, the
-        # smem CAPACITY boundary (the fused kernel caches 1028 + 8.125*P_PAD
-        # B and simply FAILS TO LAUNCH above the device opt-in cap), and the
-        # low-batch grid-starvation row.
+        # Dispatch depends on the explicit override, shared-memory capacity,
+        # and low-batch occupancy. Exact-b tie handling is required because
+        # exponentiation can map many low-mass pages to zero. The tau stage
+        # publishes the final admissible tied-page index gcut, and compaction
+        # keeps >tau or (==tau and page<=gcut). This enforces the budget without
+        # mutating scores, adding a launch, or changing graph-captured shapes.
+        # LOCKS_SEL_EXACTB=0 disables tie demotion for comparison runs.
         global _SPLIT_SAID
         if not _SPLIT_SAID:
             _SPLIT_SAID = True

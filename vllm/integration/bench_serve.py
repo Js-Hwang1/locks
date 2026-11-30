@@ -23,7 +23,7 @@ Configs:
   dyn-topp95  KVCOMP_DYN_TABLE=topp  KVCOMP_DYN_TOPP=0.95
   dyn-fix10   KVCOMP_DYN_TABLE=qhead KVCOMP_DYN_BUDGET=0.10
 
-Usage (inside the container env, see CLAUDE.md):
+Usage (inside the container environment):
   python vllm/integration/bench_serve.py                      # all 3 configs
   python vllm/integration/bench_serve.py --configs fullkv,dyn-topp95 \
       --lens 8192 --n-per-len 4 --max-num-seqs 4

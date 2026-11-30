@@ -1,7 +1,6 @@
 """Rki4State -- persistent buffers for the packed rki4 page-projection score.
 
-The rki4 score mode (ours_doc/RKI4_KERNELS.md; ours_doc/PAPER_RKI4.md section
-4) stores, per (page, kv-head), the rank-8 page-projection summary in the
+The rki4 score mode stores each (page, KV-head) projection summary in the
 PACKED layout the S4 register-pipelined CUDA kernel streams directly:
 
   pp_v4  (L, NB, n_kv, RNK, d*i/8) uint8  IBITS-bit basis V, COLUMN-major
@@ -15,9 +14,9 @@ PACKED layout the S4 register-pipelined CUDA kernel streams directly:
   pp_mus (L, NB, n_kv)           bf16   scale (absmax/127)
   pp_tag (L, NB, n_kv, TAGW)     bf16   content-tag invalidation, NaN-init
 
-Footprint per (page, kv-head) at the r8/i4 flagship: 4d (v4) + 16 (vs) +
+Footprint per (page, kv-head) at rank 8 with an int4 basis: 4d (v4) + 16 (vs) +
 8*page (c8) + 2*page (cs) + d (mu8) + 2 (mus) = 5d + 10*page + 18 B; at the
-d=128 flagship that is 818 B at page 16 (~9.4% of the 8 KB bf16 K+V page) /
+d=128 that is 818 B at page 16 (~9.4% of the 8 KB bf16 K+V page) /
 978 B at page 32 (~6.0%), plus the 16 B tag. In general only the V term
 moves with the (r, i) knobs: RNK*d*i/8 B (record_bytes is authoritative).
 
@@ -50,11 +49,11 @@ import torch
 
 TAGW = 8   # bf16 leading key channels of the page-final token = content tag
 
-# Summary rank knob (USER DIRECTIVE 2026-07-17, doc 19): all ranks share one
+# Summary rank: all ranks share one
 # build (top-RNK of the SAME page-gram eigh) and one kernel family. Env so
 # the module constants (record layout below) resolve at import, matching
 # _AOS; the kernel build adds -DRNK to match (rki4_score_cuda._get).
-# Domain = any integer >= 1 (knob contract, ruling 2026-07-30); the upper
+# Domain = any integer >= 1; the upper
 # bound RNK < page (centered-gram rank ceiling) is enforced at geometry
 # validation, where page is known. r=1 is the allowed near-degenerate edge
 # (single basis column; scales lean on the clamp_min floors). The Hopper
@@ -62,7 +61,7 @@ TAGW = 8   # bf16 leading key channels of the page-final token = content tag
 RNK = int(os.environ.get("LOCKS_RKI4_RANK", "8"))
 assert RNK >= 1, f"LOCKS_RKI4_RANK must be a positive integer, got {RNK}"
 
-# V-basis quant bit-width knob (knob contract P2, ruling 2026-07-30): the
+# V-basis quantization bit width: the
 # i-axis quantizes the V BASIS ONLY -- C (pp_c8), mu (pp_mu8) and the cs/mus/
 # vs scales are i-invariant. Module-import env symmetric with LOCKS_RKI4_RANK
 # so the record layout below resolves at import. i4 is the shipped path and
@@ -76,11 +75,9 @@ assert IBITS in (2, 4, 8), f"LOCKS_RKI4_IBITS must be 2|4|8, got {IBITS}"
 QMAX = (1 << (IBITS - 1)) - 1
 QMIN = -(1 << (IBITS - 1))
 
-# MUC (doc 25/25b): mu rides the mma's dead basis columns at RNK<8.
-# Default ON for rank<8 (4/4 bitwise gates + e2e composition verified,
-# 2026-07-17); LOCKS_RKI4_MUC=0 is the kill switch. r8 stage 2 pending.
-# rank v2 (2026-07-27): MUC is AOS-only machinery (the kernel #error always
-# enforced AOS+BIAS); now that rank<8 also rides the SIX-SLAB lane (<512K),
+# MUC: mu rides the mma's dead basis columns at RNK<8.
+# Enabled by default for rank<8 with AOS; LOCKS_RKI4_MUC=0 disables it.
+# The kernel requires AOS+BIAS. For the six-slab layout,
 # the default is ON only when the AOS build is requested -- otherwise the
 # builder would permute mu for a kernel with no MUC read path (G8), the
 # exact bug class of MUC_G4_RANK_BUG.
@@ -135,8 +132,8 @@ def record_bytes(d: int, page: int, tagw: int = TAGW) -> int:
     slab), so the footprint is 832 + 2*tagw (848 at tagw 8)."""
     if _AOS:
         assert d == 128 and page == 16, \
-            "AOS records cover the p16 d128 flagship only"
-        assert IBITS == 4, "AOS records cover the i4 flagship only"
+            "AOS records cover the p16 d128 configuration only"
+        assert IBITS == 4, "AOS records cover the i4 configuration only"
         return _REC_BYTES + tagw * 2
     return _v_bytes(d) + RNK * 2 + page * RNK + page * 2 + d + 2 + tagw * 2
 
@@ -146,9 +143,8 @@ def record_bytes_padded(d: int, page: int, elem: int = 2,
     """``record_bytes`` rounded UP to a multiple of ``page * elem`` so the
     engine page (head_size = padded/(page*elem)) tiles it exactly. The engine
     record page is a PLACEHOLDER on stacks whose per-layer engine tensors are
-    separate storages (this one): the live slabs stay in Rki4State; the
-    fold-in (record-major aliasing) is the documented follow-up
-    (LOCKS_MEM_RKI4.md section 1)."""
+    separate storages: the live slabs remain in Rki4State rather than
+    aliasing the engine's record pages."""
     rb = record_bytes(d, page, tagw)
     q = page * elem
     return (rb + q - 1) // q * q
@@ -202,8 +198,8 @@ class Rki4State:
             # records. Field offsets MUST mirror the kernel's RO_* formulas
             # (rki4_score_cuda: MU = RNK*d/2, then C8/CS/VS/MUS packed).
             assert D == 128 and page == 16, \
-                "AOS records cover the p16 d128 flagship only"
-            assert IBITS == 4, "AOS records cover the i4 flagship only"
+                "AOS records cover the p16 d128 configuration only"
+            assert IBITS == 4, "AOS records cover the i4 configuration only"
             o_mu = RNK * D // 2
             o_c8 = o_mu + D
             o_cs = o_c8 + page * RNK
@@ -218,7 +214,7 @@ class Rki4State:
             self.pp_cs = r_[..., o_cs:o_vs].view(bf16)
             self.pp_vs = r_[..., o_vs:o_mus].view(bf16)
             self.pp_mus = r_[..., o_mus:o_mus + 2].view(bf16).squeeze(-1)
-            # SCREEN (doc 26): per-(page,kvh) coefficient norm
+            # SCREEN: per-(page,kvh) coefficient norm
             # max_t(cs_t*||c8[t,:]||_1) in the pad bytes -- the certified
             # screen's error-radius ingredient. Zero on non-screen builds.
             self.pp_nrmC = r_[..., o_mus + 2:o_mus + 4].view(bf16).squeeze(-1)
@@ -247,8 +243,6 @@ class Rki4State:
         self.score = torch.empty(R, n_kv, MP, device=device, dtype=f32)
         self.page_table = torch.empty(R, n_kv, MP, device=device, dtype=i32)
         self.page_cnt = torch.zeros(R, n_kv, device=device, dtype=i32)
-        # (STALE_PREP per-layer tables removed 2026-07-21, wave 3b; see
-        # ours_doc/REFUTED_ARMS_INDEX.md.)
 
         # ---- per-head kernel output + nrm-combine scratch ---------------- #
         # The S4 kernel always writes the per-head LSE here; combine="nrm"
@@ -259,7 +253,7 @@ class Rki4State:
                      if combine == "nrm" else None)
         # NOROPE (round A): roped-q publish target -- the split kernels' q
         # source when the forward's rope kernel is deleted (8 KB at the
-        # flagship; allocated unconditionally, written only under the flag).
+        # configuration; allocated unconditionally, written only under the flag).
         # _csc_cache = the rotary bf16 cos|sin table, wired by
         # register._wire_norope; None = legacy (q arrives roped).
         self.q_rope = torch.zeros(R, n_kv * G, D, device=device,
@@ -307,7 +301,7 @@ class Rki4State:
             "G <= 8; a G>8 model boots and dies on the first decode step. "
             "Split the KV heads across more TP ranks to bring G <= 8, or "
             "extend the selector.")
-        # page domain = multiples of 16 {16,32,64} (ruling 2026-07-30). page 64
+        # page domain = multiples of 16 {16,32,64}. page 64
         # rides the SIX-SLAB lane only: torch score twin (sm_120), the build
         # (page x page gram + eigh, page-parametric), the six-slab record
         # (page*RNK C-slab), the Triton decode (PAGE constexpr, tl.arange(0,PAGE)
@@ -321,7 +315,7 @@ class Rki4State:
         assert page in (16, 32, 64), \
             f"rki4 supports page in {{16, 32, 64}} (vLLM FlashAttention needs " \
             f"block_size a multiple of 16), engine block_size={page}"
-        # Rank upper bound (knob contract, ruling 2026-07-30): the centered
+        # Rank upper bound: the centered
         # page-gram dc@dc^T has rank <= page-1, so RNK >= page is DEGENERATE
         # (top-RNK includes ~0 eigenvalues; no compression). RNK is an
         # import-time constant but page is only known here -- the domain

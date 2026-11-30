@@ -21,7 +21,7 @@ Two roles:
 
 Under TP, each worker holds only its shard of the KV heads, so the per-worker r8
 selector mirror is ``1/TP`` the single-GPU size and the split model frees GPU
-memory; the ``num_gpu_blocks_override`` cap from ``scratch_r8g/run_r8.py`` is kept
+memory. The ``num_gpu_blocks_override`` cap is retained
 (bounds the eigh build transient) but can be relaxed relative to single-GPU.
 """
 from __future__ import annotations
@@ -44,7 +44,6 @@ GLOBAL_N_KV = 8
 
 # ==========================================================================
 #  Plugin install (writes the locks dist-info so the entry point loads).
-#  Copied verbatim in spirit from scratch_r8g/run_r8.py so the two agree.
 # ==========================================================================
 def install_locks_plugin() -> None:
     import shutil
@@ -67,7 +66,7 @@ def install_locks_plugin() -> None:
 # ==========================================================================
 #  build-prompts : construct the SHARED RULER prompt token ids ONCE (CPU only).
 #  Every config in a session reads this same file, so all compared configs use
-#  byte-identical inputs (a hard CLAUDE rule).
+#  byte-identical inputs.
 # ==========================================================================
 def _build_prompts(*, length, nreq, gen, subsets, model, hf_id):
     import yaml

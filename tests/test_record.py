@@ -3,9 +3,7 @@
 The record arena collapses the per-field summary slabs into ONE contiguous
 384/512 B record per (block, kv-head); the build writes THROUGH strided field
 views (same storage), and the K1a record-loader variant of the qi8w score
-kernel reads whole rows.  Gates here are the permanent regression net; the
-full pre-registered adversarial matrix (shapes x bs x distributions) lives in
-scratch_p3/gate_record.py and its results in ours_doc/P3_SCORE_REPORT.md.
+kernel reads whole rows. These tests check layout, packing, and score parity.
 
 Everything is torch.equal (bitwise), matching the P0/P2 discipline.
 """

@@ -7,12 +7,8 @@ without ever materializing the [H, P, page] logit tensor the eager einsum builds
 query heads => the head combine is a max-union. Parametric in (H, D, Dr, page)
 so one kernel serves V2-Lite (16,512,64,16), V3 (128,...), V4-Flash (64,...).
 
-Gated ranking-identical to `mla_score_torch.mla_page_score_ref`
-(see `ours_doc/MLA_KERNEL_DESIGN.md`, gate `scratch_mla/gate_mla_score.py`).
-
-This is the V-recon variant: it consumes the rank-8 *reconstruction* C8, exactly
-what the validated smoke selects on. The V-factored (int4 basis) variant is a
-documented follow-up.
+The reference is ``mla_score_torch.mla_page_score_ref``. This kernel consumes
+the rank-8 reconstruction C8 rather than a quantized basis.
 """
 from __future__ import annotations
 
@@ -63,7 +59,7 @@ def mla_page_score_triton(q_c, q_rope, C8, k_rope, valid, scale, blk_h=None,
                           prec="tf32"):
     """Return page_score [P] fp32. Fused, tensor-core (tf32) page scorer;
     7.7x over the eager einsum at V3.2 shapes, ranking-identical (gate:
-    scratch_mla/mla_fast_kernel.py, kept_diff==0). See MLA_KERNEL_DESIGN.md."""
+    kept_diff==0 against the eager reference)."""
     assert C8.is_cuda, "MLA score kernel is CUDA-only"
     P, page, D = C8.shape
     H = q_c.shape[0]
@@ -131,7 +127,7 @@ def mla_page_score_factored_batched(q_c, q_rope, Lf_all, Rf_all, k_rope_all,
     """Batched factored page score. q_c/q_rope: [B,H,*]. Lf_all[totalP,page,R],
     Rf_all[totalP,R,Lkv], k_rope_all[totalP,page,Dr], valid_all/row_all[totalP].
     Returns page_score[totalP] fp32 (one score per cached page, in row-concat
-    order). See MLA_KERNEL_DESIGN.md; gated ranking vs the eager ref."""
+    order). Ranking is checked against the eager reference."""
     totalP, page, R = Lf_all.shape
     D = Rf_all.shape[2]
     B, H, _ = q_c.shape

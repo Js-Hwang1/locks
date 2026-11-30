@@ -5,7 +5,7 @@ Faithful op-for-op reimplementation of the official decode-time eviction:
   * model/kv_utils.py      :: Window_LAZYKVCluster.update_kv_in_decoding
 (Halo-949/LazyEviction @051d663). Validated BITWISE against the unmodified official
 code in test_parity.py (the official code is run from baselines/LazyEviction, never
-copied into this module). See ours_doc/LAZYEVICTION_VALIDITY_2026-07-23.md.
+copied into this module).
 
 Tensor convention matches the official EXACTLY: K/V/Q are [B, H, k_len, d] where H
 is the number of QUERY heads (the official calls repeat_kv BEFORE caching, so

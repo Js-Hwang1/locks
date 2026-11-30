@@ -1,58 +1,19 @@
-"""benchmarks/registry.py -- the SINGLE SOURCE OF TRUTH for how every
-accuracy benchmark is run in vLLM on this cluster.
+"""Benchmark methods, models, container settings, and result locations.
 
-One place answers: for a given (method, benchmark, budget), what plugin runs,
-what env is exported, which runner is invoked, on which model, with which
-flags, on which vLLM backend, and where the results land. `benchmarks/run.py`
-reads ONLY this file; `benchmarks/REPRODUCE.md` mirrors it.
+``run.py`` reads this registry to construct benchmark commands.
+``vllm/integration/runner_common.py::configure_env`` configures each method's
+plugin and core environment settings. This registry adds container settings,
+method-specific options, and plugin registration.
 
-WHY THIS EXISTS
----------------
-The method->plugin mapping already lives in ONE authoritative place at run time:
-`vllm/integration/runner_common.py::configure_env()`, which every runner calls
-and which sets VLLM_PLUGINS + the core KVCOMP_* per --method. This registry does
-NOT duplicate that; it captures the three things configure_env() does NOT own:
+The ``locks`` family uses the rki4 scorer with a fixed per-(layer, KV-head)
+token budget and the v1 backend. The ``dynkv`` family uses adaptive coverage
+with the v0 backend. Both configure their own attention backend. The ``fa``
+family defaults to FLASH_ATTN, overridable through ``--attn-backend``.
 
-  (1) the sm_120 CONTAINER ENV BLOCK (HOME, node-local /tmp stack, cache dirs,
-      LD_LIBRARY_PATH glob, attention-backend policy) that the ~40 sweep
-      scripts each copy-paste inside `container_exec.sh bash -lc '...'`;
-  (2) the PER-METHOD EXTRAS the sweep scripts export but configure_env() does
-      not (KVCOMP_LSE_COMBINE=nrm; LOCKS_R8_RANK + LOCKS_LOOKAHEAD; the dynkv
-      KVCOMP_DYN_* score/window flags; --score / --table / --cr flags); and
-  (3) the locks entry-point dist-info materialization.
-
-TWO LOCKS DISPATCH PATHS (they are different plugins on different axes)
-----------------------------------------------------------------------
-  * locksfast (src/locks plugin, VLLM_PLUGINS=locks): FIXED per-(layer,kv-head)
-    TOKEN budget. Driven by `--budget B --score {clse,quad,r8,rki4}` on the
-    shared grid {64,128,256,512,1024,2048}; backend v1; cr_dir = B{budget}.
-    This is the apples-to-apples budget line and the deployable release.
-  * locks / dynkv (dynkv plugin, VLLM_PLUGINS=dynkv): ADAPTIVE per-head COVERAGE.
-    Driven by `--cr C --table kvunion` + KVCOMP_DYN_SCORE; backend v0; cr_dir =
-    cr{C}. This is the topp+kvunion flagship (CLAUDE.md STATUS).
-  Both plugins PATCH their own attention backend, so neither sets
-  VLLM_ATTENTION_BACKEND. locksfast materializes its entry-point dist-info;
-  dynkv is pre-registered in the stack.
-
-ENV-BLOCK FAMILIES (verified against every scripts/*.sh that sets --method)
---------------------------------------------------------------------------
-  family "locksfast" : no VLLM_ATTENTION_BACKEND; stub flash_attn; materialize
-                       the locks general-plugin dist-info in KVCOMP_VLLM_SITE.
-  family "dynkv"     : no VLLM_ATTENTION_BACKEND; no materialization (dynkv is
-                       registered in the stack). Adds VLLM_ENABLE_V1_MULTI-
-                       PROCESSING=0 + HF_HUB_OFFLINE=1 (v0 path).
-  family "fa"        : standard vLLM attention + a KV-selection hook;
-                       VLLM_ATTENTION_BACKEND=FLASH_ATTN (FA2 on sm_120). Some
-                       reasoning sweeps omit it (Qwen3-4B auto-selects FA2 on
-                       sm_120); run.py sets it uniformly for family "fa" and
-                       exposes --attn-backend to override.
-
-RESULTS LAYOUT (owned by runner_common.leaf_dir/part_dir; preserved exactly)
-----------------------------------------------------------------------------
+Results use the layout owned by ``runner_common.leaf_dir``:
   results/{model}-vllm/{tag}/{benchmark}/{subset}/{cr_dir}/seed{seed}/{part}
-    cr_dir : B{budget} (tokens) | cr{C} (coverage) | cr0 (fullkv) |
-
-    part   : limit{N} > frac{f} > full   (full == fraction 1.0)
+  cr_dir: B{budget} (tokens), cr{C} (coverage), or cr0 (FullKV)
+  part: limit{N}, frac{f}, or full
 """
 from __future__ import annotations
 
@@ -148,18 +109,15 @@ MODELS: Dict[str, dict] = {
         "model_type": "ernie4_5_moe",
         "note": "architecture-generality cell: DIFFERENT-FAMILY MoE (Baidu; "
                 "20q/4kv = G5 -> exercises the generic g-tile lane; d128, "
-                "131K ctx, thinking). Replaces the Qwen pair per user pivot "
-                "2026-07-27 (breadth over same-family ablation).",
+                "131K ctx, thinking).",
     },
     "r1-distill-32b": {
         "hf_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
         "model_type": "qwen2",
         "note": "architecture-generality cell: DIFFERENT-FAMILY large dense "
                 "reasoner (DeepSeek R1 distillation on Qwen2 arch; 40q/8kv = "
-                "G5 -> generic g-tile lane; d128, 131K ctx). REPLACED "
-                "exaone-deep-32b (user 2026-07-27): its 32K window forced a "
-                "30720 generation cap vs the 38912 standard -- R1-Distill "
-                "runs the FULL standard protocol with zero deviations.",
+                "G5 -> generic g-tile lane; d128, 131K ctx). Supports the "
+                "38912-token reasoning generation cap.",
     },
     "glm-4-9b-1m": {
         "hf_id": "THUDM/glm-4-9b-chat-1m",
@@ -178,52 +136,16 @@ COVERAGE_GRID = (0.90, 0.95)                     # dynkv adaptive-coverage point
 # =========================================================================== #
 # THE DEPLOYED LANE SET -- the PRODUCTION DEFAULT of every locks accuracy cell
 # =========================================================================== #
-# WHY THIS EXISTS (a twice-repeated failure, not hygiene).
+# Accuracy and efficiency runs share the deployed kernel settings below.
+# The resolver disables incompatible fused-QKV paths for models with QK norm,
+# unsupported batch configurations, and contexts above the supported limit.
+# Each reduction and its reason are printed and saved in the run manifest.
 #
-# The deployed kernel configuration has always lived in ONE place --
-# benchmarks/efficiency/e2e.py::arm_setup -- and only the EFFICIENCY lane read
-# it. The ACCURACY lane (runner_common.configure_env, driven by run.py) never
-# learned about it, so:
-#
-#   * every accuracy number ever collected ran with QFIRST_CO, FIX-C, HMAX,
-#     SELECT-V2, TAIL-GRAPH and EXACTB OFF while every latency number ran with
-#     them ON. The two lanes have never measured the same system, and the
-#     question "is your fast path the one you validated?" had no answer;
-#   * the same disease one layer down: runner_common defaulted AMASS_LOOKAHEAD
-#     to "2", so the production accuracy method silently ran a DEPRECATED
-#     selection path for months.
-#
-# Owner ruling 2026-07-22: "make the default be the PRODUCTION so we do NOT
-# make mistakes." So: the default below is the FULL DEPLOYED SET, and the
-# opt-DOWN is the thing you have to type.
-#
-# THE DESIGN PROBLEM. Two configurations cannot take the whole set today:
-#   * QK-norm archs (Qwen3, Gemma-3): LOCKS_QFIRST_CO absorbs the rope into
-#     kernels that apply no per-head norm, so enabling it there is WRONG, not
-#     merely unsupported. attnwire.wire() refuses it by name at boot.
-#   * max_num_seqs > 1: attn.py::_forward_fast_batchsplit asserts
-#     `not _Q_ABSORBED` (a decode row riding a prefill chunk reconstructs q,
-#     which the q-absorbed lanes do not publish on that path).
-#
-# WHY A REDUCTION HERE IS NOT SILENT DEGRADATION. Three properties, all of
-# which the historical failure lacked:
-#   1. a reduction happens ONLY on a POSITIVELY IDENTIFIED incompatibility
-#      (a known QK-norm model_type, a measured mns > 1 against a probe of the
-#      actual assert in the tree, a ctx above the deployed gate). Anything
-#      unknown keeps the FULL set and is left to fail loudly in the engine --
-#      guessing is what produced this round;
-#   2. every reduction is ANNOUNCED on stdout with the lane, the arch/config
-#      fact that caused it, and the flag that forces it back; and
-#   3. the RESOLVED lane set is STAMPED IN THE MANIFEST next to the config
-#      read-back, so "which configuration produced this number" is a property
-#      of the artifact and not of a log that may not have been kept.
-#
-# The knob (LOCKS_DEPLOYED, exported into the container like everything else):
-#   unset / "auto" -> deployed, reduced-and-announced where positively needed
-#   "1" / "force"  -> deployed, NO automatic reduction (engine refuses loudly)
-#   "noco"         -> the portable subset (everything except the two
-#                     rope-absorbing flags); valid on every arch, every mns
-#   "0" / "off"    -> none of it (the pre-2026-07-22 accuracy lane; ablations)
+# LOCKS_DEPLOYED controls resolution:
+#   unset / "auto": select compatible deployed kernels
+#   "1" / "force": request all deployed kernels; incompatibilities raise
+#   "noco": disable the two fused-QKV/RoPE flags
+#   "0" / "off": disable the optional deployed kernels
 # --------------------------------------------------------------------------- #
 
 # verbatim from benchmarks/efficiency/e2e.py::arm_setup (the ctx<=64K cell)
@@ -479,7 +401,7 @@ def bench_ctx_ceiling(bench: "Bench", length: Any = None) -> int:
 #   env           : EXTRA exports NOT set by configure_env() (sweep-script only).
 #   flags         : extra runner flags (e.g. --score rki4). --table kvunion for
 #                   coverage methods is added by run.py from budget_style.
-#   stub          : parent still porting the backend; listed for discoverability.
+#   stub          : backend not yet implemented; listed for discoverability.
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class Method:
@@ -513,35 +435,34 @@ METHODS: Dict[str, Method] = {
     ),
 
     # ---- LOCKS-Fast: FIXED-budget deployable release (src/locks plugin) --------
-    # THE MAINLINE.  One score (rki4), no --score flag, no lookahead: the
-    # quad/clse/r8 variants and the lookahead path were deleted 2026-07-22.
+    # Fixed-budget methods share the rki4 scorer and differ only in basis rank.
     "locks": Method(
         "locks", "locks", family="locks", budget_style="tokens",
         backend="v1", tag="locks-rki4",
         note="the shipped LOCKS plugin (src/locks): rank-8 int-4 page summary, "
              "fixed --budget in tokens/unit (production 2048). tag locks-rki4.",
     ),
-    # rki4 rank ladder: same shipped LOCKS-Fast plugin, only the int4 page-summary
-    # basis rank differs (8 = flagship, 4/2 = ablations). The rank rides in .env so
+    # rki4 rank ladder: the same plugin with rank-8, rank-4, or rank-2 summaries.
+    # The rank is passed through .env so
     # resolve_lane_set stamps it into the DEPLOYED lane at BOTH call sites; running
     # `--method locks-r4` is all that is needed (no --tag/--env incantation).
     "locks-rki4": Method(
         "locks-rki4", "locks", family="locks", budget_style="tokens",
         backend="v1", tag="locks-rki4", env={"LOCKS_RKI4_RANK": "8"},
-        note="LOCKS-Fast flagship: rki4 rank-8 int-4 page summary, fixed "
+        note="LOCKS r8i4: rank-8 int4 page summary, fixed "
              "--budget in tokens/unit. Synonym of `locks`.",
     ),
     "locks-r4": Method(
         "locks-r4", "locks", family="locks", budget_style="tokens",
         backend="v1", tag="locks-r4", env={"LOCKS_RKI4_RANK": "4"},
-        note="LOCKS-Fast, rki4 rank-4 int-4 page summary (ablation of the "
-             "flagship rank-8 basis). Fixed --budget in tokens/unit.",
+        note="LOCKS r4i4: rank-4 int4 page summary. "
+             "Fixed --budget in tokens/unit.",
     ),
     "locks-r2": Method(
         "locks-r2", "locks", family="locks", budget_style="tokens",
         backend="v1", tag="locks-r2", env={"LOCKS_RKI4_RANK": "2"},
-        note="LOCKS-Fast, rki4 rank-2 int-4 page summary (ablation of the "
-             "flagship rank-8 basis). Fixed --budget in tokens/unit.",
+        note="LOCKS r2i4: rank-2 int4 page summary. "
+             "Fixed --budget in tokens/unit.",
     ),
     "locks-quad": Method(
         "locks-quad", "locks", family="dynkv", budget_style="coverage",
@@ -726,7 +647,7 @@ BENCHES: Dict[str, Bench] = {
         extra_args=("--subset", "aime26", "--max-new-tokens", "38912",
                     "--temperature", "0.6", "--top-p", "0.95", "--top-k", "20",
                     "--avg-k", "4", "--block-size", "16", "--max-num-seqs", "16"),
-        # avg@4 (user protocol ruling 2026-07-27): 30 problems x 4 samples.
+        # avg@4: 30 problems x 4 samples.
         note="AIME 2026 (Feb 2026), post-dates Qwen3 training -> contamination "
              "clean. Same protocol as aime25 (thinking ON, avg@k, ~38912 tok); "
              "replaces aime25 as the reasoning-suite headline.",
@@ -737,24 +658,16 @@ BENCHES: Dict[str, Bench] = {
         extra_args=("--subset", "lcb", "--max-new-tokens", "32768",
                     "--temperature", "0.6", "--top-p", "0.95", "--top-k", "20",
                     "--avg-k", "1", "--block-size", "16", "--max-num-seqs", "16"),
-        note="LiveCodeBench code_generation_lite (EXECUTION-scored; replaces "
-             "SWE-bench per user 2026-07-27 -- no docker/cloud/patch-apply). "
+        note="LiveCodeBench code_generation_lite (execution-scored). "
              "Window via LCB_START/LCB_END (default >=2025-02-01, post-Qwen3; "
              "tighten per model, e.g. DeepSeek-V3.2 arms). Short prompts, "
              "long thinking+code generations -> probes DECODE-time selection "
              "like AIME. Checker reimplemented, arm-consistent.",
     ),
 
-    # ---- SCAFFOLD (2026-07-24, ours_doc/SWEBENCH_DESIGN.md; awaiting user go) --
-    # SWE-bench VERIFIED (500), single-shot patch generation + ORACLE retrieval.
-    # Mirrors the reasoning benches: the subset is baked into extra_args as
-    # --dataset (the swebench runner keys on --dataset, not --subset), so run.py
-    # treats leaf=="swebench" like reasoning (no --subset appended). pass_model
-    # is False -> the runner's default model (qwen3-4B) is used for the LOCKS
-    # lossless curve; DeepSeek-V4-Flash is a separate serving decision (§8).
-    # NOT RUNNABLE YET: swebench.build_verified_oracle() raises until the user
-    # approves the oracle-build path, and RESOLUTION scoring is OFF-CLUSTER
-    # (no docker/podman on the GPU nodes; scripts/swebench_eval_README.md).
+    # SWE-bench Verified scaffold: single-shot patch generation with oracle
+    # retrieval. Dataset construction filters the full oracle set. Resolution
+    # scoring requires an external harness. The runner takes --dataset.
     "swebench": Bench(
         "swebench", "vllm/integration/run_swebench_vllm.py", "qwen3-4B",
         leaf="swebench", subsets=("verified-oracle",), default_frac=0.1,
@@ -769,10 +682,8 @@ BENCHES: Dict[str, Bench] = {
              "leaf=swebench; subset fixed as --dataset verified-oracle. "
              "default_frac=0.1 (50/500 = the >=50-record floor); headline uses "
              "--fraction 1.0. metrics.json is the GENERATION gate only; the real "
-             "resolved-% is scored OFF-CLUSTER on preds.jsonl (design doc §2). "
-             "SCAFFOLD: verified-oracle build + resolution wrapper are stubs; "
-             "smoke a --limit 2 run through run.py to confirm the activation gate "
-             "before any sweep (never dispatched via run.py before).",
+             "resolved-% requires external scoring of preds.jsonl. "
+             "Resolution scoring requires an external evaluation harness.",
     ),
 }
 

@@ -1,18 +1,12 @@
-"""TEMPORARY Stage-A validation bridge (delete when ``locks.selection`` lands).
+"""Eager Torch reference for page selection and representation comparisons.
 
-An eager, torch-only exact page-mass selector so the LOCKS-fast Stage-B path is
-runnable and testable end-to-end BEFORE the sibling agent's graph-safe
-``select_pages_r8`` exists. It is intentionally simple and correct, not fast:
-per (request, kv-head) it scores every page by exact ``logsumexp`` mass, keeps
-the top-b of the selectable region unioned across the GQA group, plus the
-always-attended sink + recent-window pages -- the same set semantics as the
-prototype's ``kvunion`` mode. When ``cfg.budget`` covers everything selectable
-(e.g. budget=1.0) it keeps ALL pages, i.e. exact dense -- the bitwise-vs-FullKV
-gate for the decode kernel.
+The default selector scores each page by exact log-sum-exp, takes the union
+of per-query-head selections within each GQA group, and adds sink and recent
+pages. A budget covering all selectable pages produces dense attention.
+Optional sequence-wide and global shared-basis variants are configured below.
 
-Because it uses data-dependent torch ops it is NOT CUDA-graph-safe; the builder
-runs it PIECEWISE/eager (get_cudagraph_support -> NEVER). The real r8 path
-replaces it with fixed-shape launches and re-enables full graphs.
+The data-dependent Torch operations are not CUDA-graph-safe. This reference
+path is intended for validation, not for optimized serving.
 """
 from __future__ import annotations
 
@@ -24,7 +18,7 @@ import torch
 from ..attention.decode import _split_kv, ensure_stage_b_buffers
 
 # --------------------------------------------------------------------------- #
-# DATA_RUNBOOK 2A family arms (2026-07-21): score pages by LSE over            #
+# Shared-basis comparisons: score pages by LSE over                         #
 # basis-RECONSTRUCTED logits through a shared rank-r basis --                  #
 #   LOCKS_BRIDGE_FAMILY=seq     per-sequence basis (ShadowKV-style; one       #
 #                               basis per (layer, kv-head), fit on the        #

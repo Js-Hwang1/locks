@@ -36,8 +36,8 @@ watchdog SIGKILLs pip). Bootstrap the stack on the node first (see
 - Models: retrieval uses `models/Llama-3.1-8B-Instruct` (a **plain-dir symlink**
   outside the hub cache, so vLLM skips the gated-repo snapshot check on sm_120);
   reasoning uses the ungated `Qwen/Qwen3-4B`.
-- GPUs: one cell per GPU; pass `--gpu <id>`. Agents must **never** submit SLURM
-  (`sbatch/salloc/srun`) -- `ssh <node>-ib` into an allocated node only.
+- GPUs: one cell per GPU; pass `--gpu <id>`. Run on a compute node with
+  an active GPU allocation.
 - `run.py` sets `KVCOMP_ROOT` for you (repo root); everything else is exported
   inside the container by the registry's env block.
 

@@ -1,18 +1,11 @@
-# `amass/tier/` — the DRAM KV-offload tier (AMASS-mem-v / mem-kv)
+# `locks/tier/` — the DRAM KV-offload tier (LOCKS mem-v / mem-kv)
 
-The memory play: the V half (mem-v) or K+V (mem-kv) of the KV cache lives in a
-pinned, device-mapped **host DRAM** pool; only a bounded **hot buffer** +
-**staging pool** stay in VRAM. This is the clean rewrite of the prototype's
-`vllm/kernels/dram_tier.py` (1762 lines of debug cruft), restructured so the two
-confirmed mem bugs are fixed **by construction** via four written invariants.
+The V half (mem-v) or K+V (mem-kv) of the KV cache lives in a pinned,
+device-mapped host DRAM pool. Bounded hot and staging buffers remain in VRAM.
+The tier manages writes, page flushes, residency, and selected-page fetches.
 
-STATUS 2026-07: the tier is **functionally complete and gated at the kernel /
-module level** — write path, flush lifecycle, exact-LRU residency, miss fetch,
-and the DYNAMIC-budget tiered decode (`decode_mem.py`) run end-to-end and are
-BITWISE-equal to the resident decode through multi-step chunked-prefill +
-decode lifecycles (mns 1/2/4, forced eviction, CUDA-graph replay; see
-`tests/test_mem_dynamic.py`). The remaining follow-up is the vLLM SERVING
-integration (below), not tier machinery.
+Correctness tests in `tests/test_mem_tier.py` and `tests/test_mem_cuda.py`
+cover resident/offloaded parity, chunked prefill, eviction, and CUDA graphs.
 
 ## Module layout
 
@@ -48,7 +41,7 @@ contiguous-PCIe roofline (53.7 GiB/s)**; copy-engine DMA on scattered top-b
 pages is launch-bound (~1.6 GiB/s over ~1-page runs) and stays reserved for
 the `fetch="dma"` escape hatch.
 
-## The invariant contract (`AMASS_DESIGN.md` §8.3)
+## Residency invariants
 
 Each invariant is **structurally** enforced — a single owner of the transition
 and/or a fixed call order — not merely hoped, with a cheap debug assertion for
@@ -98,11 +91,11 @@ Set `AMASS_TIER_ASSERT=1` to run the (host-syncing) asserts inside every
 compile-time `SRC_ID`. `ResidentVSource` (fast) is `V_SRC==0`; `TierVSource`
 (mem-v) is `V_SRC==1`. `TierVSource.args()` satisfies the shared wrapper's
 4-tuple contract; `TierVSource.union()` exposes the full 3-way pointer union the
-follow-up decode kernel consumes (hot | staged v_pool | pinned pool).
+tiered decode kernel consumes (hot | staged v_pool | pinned pool).
 
-## Done vs FOLLOW-UP
+## Implementation and validation
 
-**Done (real, gated by `tests/test_mem_dynamic.py`, all Triton, graph-safe):**
+**Tier operations** (tested in `tests/test_mem_tier.py`):
 every persistent buffer + sizing; `pool.py` UVA mapping; the full `Staging`
 lifecycle (`_vflush_clear` / `_flush_collect` / `_flush_copy` / `_valloc` /
 `_vslot` — bit-exact int16 flush copies; **free-after-flush for ALL requests**,
@@ -122,17 +115,3 @@ Gates: bitwise mem==resident through chunked-prefill + multi-step decode
 decode), DMA transport, CUDA-graph capture/replay, real Llama-3.1-8B 28K K +
 real decode queries, I1-I4 invariants every step, dynamic>=static retained
 mass.
-
-**FOLLOW-UP (vLLM serving integration; the tier machinery is ready):**
-1. **Impl wiring** — `backend/attn.py::_forward_mem`: call the Stage-A
-   selection, `tier.write_kv` on every step (prefill + decode), then
-   `tier.step` + the tiered decode (`amass.tier.mem_dynamic_decode`) on pure
-   decode. Needs mem-variant Stage-A state in the builder (the r8/quad state
-   is currently fast-only).
-2. **K-only spec patch** — `backend/register._patch_kv_cache_spec_k_only`
-   (`head_size_v=0`), applied together with (1) so attention never loses its
-   V half without a tier replacement (this is what realizes the VRAM saving).
-3. Flip `_runtime._MEM_STAGEB_WIRED = True` and validate with
-   `scratch_dram_repro/sys_equality.py` at matched mns=1 and mns>=3 (the
-   module-level matched-mns gate in `tests/test_mem_dynamic.py` is the
-   kernel-layer half of that gate and is green).

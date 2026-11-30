@@ -90,8 +90,7 @@ def _topb_select_kernel(score_ptr, npg_ptr, nsh_ptr, b_ptr,
     tau = tl.min(tl.where(keepvec, srt, float("inf")), axis=0)
 
     always = (offs_p < n_sink) | (offs_p >= n_sel_hi)   # sinks + window + tail
-    # DETERMINISTIC EXACT-B (user ruling 2026-07-20: threshold-tie
-    # semantics abolished).  Keep every selectable page STRICTLY above tau
+    # Exact-b tie handling: keep every selectable page strictly above tau
     # (g of them; g <= b-1 since tau is the b-th largest) plus exactly
     # quota = b - g pages EQUAL to tau, lowest page index first (cumsum in
     # ascending page order).  Selectable kept == b by construction; fp32

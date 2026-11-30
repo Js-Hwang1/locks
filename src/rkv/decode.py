@@ -9,7 +9,7 @@ attends them -- genuinely sparse (budget-sized), so it is a real speedup vs Full
 and speed-comparable to Quest's gather-and-attend decode.
 
 State keyed by the sequence's first two physical blocks (stable for its life; a
-recycled pair reads as a new sequence). See ours_doc/RKV_SPEC.md.
+recycled pair reads as a new sequence).
 """
 from __future__ import annotations
 

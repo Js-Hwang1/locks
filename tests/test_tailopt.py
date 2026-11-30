@@ -168,10 +168,6 @@ def test_fused_nrmtopb_graph_capture_matches_eager(require_gpu,
     assert torch.equal(st.score, score_e), "fused graph replay != eager (score)"
 
 
-# (test_cuda_merge2_matches_triton_merge removed 2026-07-21, cleanup Wave 1:
-# the merge2 kernel was deleted in P2, so LOCKS_CUDA_CMERGE=2 fell through to
-# the same path as =0 and the test compared a path to itself.  See
-# ours_doc/REFUTED_ARMS_INDEX.md; recover from tag pre-cleanup-2026-07-21.)
 
 
 # (test_clse_kh4_bitwise_eq_kh2 and test_kh1_bitwise_eq_kh2 removed 2026-07-22,
@@ -213,7 +209,7 @@ def _drive(sim, fused: bool, budget=0.10, steps=4, seed=17):
 
 def test_tier_k5_union_serves_mirror_bytes(require_gpu, locks_importable):
     """P4 replacement of the fused-vs-unfused STATE-equality gate (the fused
-    plan kernel was DELETED with the K5 rewrite; LOCKS_KERNEL_REDESIGN.md 4.5).
+    plan kernel is no longer used).
 
     The K5 control plane (atomic CLOCK claims + async copy-engine promote)
     makes the residency TRAJECTORY intentionally nondeterministic (which slot

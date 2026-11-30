@@ -101,7 +101,7 @@ def run_serving(*, mode, use_cuda=1, mns=1, nocache=False, timeout=None,
 
 
 # --------------------------------------------------------------------------- #
-# token-dump diff (from scratch_r8c/compare_locks.py)                          #
+# Token-dump comparison                                                     #
 # --------------------------------------------------------------------------- #
 def diff_tokens(ref: dict, cmp: dict):
     """Per-request: (exact, matched_prefix, n, first_div).  ``first_div`` is the

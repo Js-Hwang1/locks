@@ -1,10 +1,8 @@
 """rki4_score_cuda -- the S4 register-pipelined CUDA scorer for rki4.
 
-Mainline port of ``LOCKS-test2/kernel/r8score_cuda.py`` (ours_doc/
-RKI4_KERNELS.md sections 4-5), GEOMETRY-GENERALIZED: nothing model-specific is
-hardcoded.  Per (page, kv-head) resident summary: V (d x 8 basis, int4,
-column-major packed, per-column bf16 scales), C (page x 8 coeffs, int8,
-per-token bf16 scales), mu (d, int8, bf16 scale).  Score per (g, page):
+Per (page, KV-head), the resident summary contains a packed int4 basis V,
+int8 coefficients C, and an int8 centroid mu, with bf16 scales. The basis
+rank is selected through LOCKS_RKI4_RANK. For query head g:
 
   qt[r]   = sum_d V[d][r] * q_g[d] * colscale[r]
   mudot_g = sum_d mu[d] * q_g[d] * mus
@@ -15,8 +13,7 @@ Lane map: 32 lanes = 4 octets x (rr = lane&7); rr owns basis column rr
 (contiguous packed int4, vsub4+dp4a vs int8-staged q), a d/8 slice of mu, and
 tokens {rr, rr+8, ...}; LSE via 3 xor-shfls within each octet.  2-deep
 register software pipeline: page p+1's loads are issued into a register
-B-bank before computing page p (the S4 verdict: p16 9.82/28.33/54.08 us at
-16/64/128K cold z=64 on H200 at the flagship (8, 4, 128) geometry).
+B-bank before computing page p.
 
 GENERALITY (one load_inline, 24 instantiations):
 
@@ -45,7 +42,7 @@ staging happens inside the kernel per call, so a stale or side-stream query
 needs no extra preparation.
 
 Geometry is TORCH_CHECKed at launch against the supported set (d in {64, 128,
-256}, page in {16, 32}, G <= 16, rank 8); unsupported geometry raises --
+256}, page in {16, 32}, G <= 16, rank in {2, 4, 8}); unsupported geometry raises --
 there is no fallback scorer for rki4 (no Triton reference exists).
 """
 from __future__ import annotations
@@ -64,7 +61,7 @@ _SRC = r"""
 #include <math_constants.h>
 
 #ifndef NW
-#define NW 4                 // warps/CTA; override -DNW=8 (floor sweep, doc 21)
+#define NW 4                 // warps/CTA; override -DNW=8
 #endif
 #define TB (NW * 32)
 #ifndef RNK
@@ -73,16 +70,12 @@ _SRC = r"""
 #if RNK != 8 && RNK != 4 && RNK != 2
 #error "RNK must be 8, 4, or 2"
 #endif
-// RNK<8 support scope (rank campaign v2, 2026-07-27, user ruling "r4/r2
-// must never be worse than r8 at ANY context"): the six-slab flagship lane
-// is now rank-parametric too -- coeff loads take the RNK-width pattern the
-// AOS reader already used, V/vs column reads clamp to the RNK live columns,
-// and the mma epilogue gates dead output columns (verbatim the AOS branch's
-// gating). rank<8 therefore rides r8's EXACT lane set at every ctx
-// (six-slab+HMAX/SEL_V2/CO at <512K, AOS+PFR at >=512K) with strictly
-// fewer bytes. v1's "MMA+AOS entries only" #error is retired.
+// Rank-2 and rank-4 summaries support both six-slab and AOS layouts.
+// Coefficient and basis reads use RNK live columns; the MMA epilogue masks
+// unused columns. The same selection and fused-QKV paths are available at
+// each rank, subject to their geometry and context limits.
 #if RNK != 8 && (defined(RKI4_MMA_S1PROBE) || defined(RKI4_CP_NODT) || defined(RKI4_CP_NOEXP))
-#error "RNK != 8 excludes V8/probe builds (rank campaign v1 scope)"
+#error "RNK != 8 excludes V8/probe builds"
 #endif
 #define MAXG 16
 
@@ -95,7 +88,7 @@ _SRC = r"""
 // defaults reproduce GLM exactly, and rope_cflags() emits NO flags on GLM
 // geometry, so the deployed GLM TU is textually and byte-identical to the
 // pre-2026-07-22 build (a runtime branch here would have put registers and a
-// predicate in the flagship's staging prelude for nothing).
+// predicate in the specialized staging prelude for nothing).
 #ifndef LOCKS_ROT_DIM
 #define LOCKS_ROT_DIM 64
 #endif
@@ -164,7 +157,7 @@ template <int N> __device__ __forceinline__ void cpasync_wait() {
 // lo/hi of the int4 basis (no nibble-scatter) and A's two halves are the
 // already-staged q8e/q8o words. int8*int8->int32 is exact + associative, so C
 // is BITWISE-identical to the dp4a acci (same integer products, same sum). Only
-// the G8 d128 flagship instantiation activates it (if constexpr); the shipped
+// the G8 d128 configuration instantiation activates it (if constexpr); the shipped
 // dp4a path is untouched when RKI4_MMA is not defined.
 #ifdef RKI4_MMA
 __device__ __forceinline__ void r8_mma_s8(int d[4], const unsigned a[4],
@@ -187,18 +180,13 @@ __device__ __forceinline__ unsigned r8_hi(unsigned w) {
 #endif
 
 // Host-side record size: same formula as the kernel RECB (p16 d128 AOS
-// flagship geometry; 64B-aligned). r8: 832, r4: 512, r2: 384.
+// configuration geometry; 64B-aligned). r8: 832, r4: 512, r2: 384.
 #define RKI4_RECB_HOST (((RNK * 64 + 128 + 16 * RNK + 32 + 2 * RNK + 2) + 63) / 64 * 64)
 
 // RKI4_MMA_SRED: strength-reduced addressing for the G8 d128 mma page loop.
-// DEFAULT-ON since 2026-07-16 (host plumbs the define unless RKI4_MMA_SRED=0;
-// byte-gated + event-timed, ours_doc/SCORE_KERNEL_ISSUE_BOUND.md section 7).
+// Enabled by default; set RKI4_MMA_SRED=0 to disable.
 // Composes with RKI4_MMA_BIAS only; the CPA ring and the DEDUP tile carry
 // their own loop bodies and are separate A/B arms (set RKI4_MMA_SRED=0).
-// (The STAGE and VCP staging arms were removed 2026-07-21; wave 3b also
-// removed WIDE2, PTRX and V8. Mechanisms and verdicts live in
-// ours_doc/REFUTED_ARMS_INDEX.md; recover from tag pre-cleanup-2026-07-21.)
-
 // RKI4_MMA_AOS: single record per (row) replacing the six summary arrays:
 // [v4 512 | mu 128 | c8 8*PGT | cs 2*PGT | vs 16 | mus 2 | pad], 64B-aligned
 // (p16: 832B). STRUCTURAL escape from the measured 64-reg/8-CTA equilibrium:
@@ -214,13 +202,13 @@ __device__ __forceinline__ unsigned r8_hi(unsigned w) {
 #if defined(RKI4_MMA_PFR) && !defined(RKI4_MMA_AOS)
 #error "RKI4_MMA_PFR requires RKI4_MMA_AOS"
 #endif
-// RKI4_MMA_MUC (doc 25): mu rides the mma's dead basis columns at RNK<8;
+// RKI4_MMA_MUC: mu rides the mma's dead basis columns at RNK<8;
 // integer-exact vs the IDP chain -> bitwise. Stage 1 scope guard:
 #if defined(RKI4_MMA_MUC) && (RNK == 8 || !defined(RKI4_MMA_AOS) || !defined(RKI4_MMA_BIAS) || defined(RKI4_MMA_S1PROBE))
 #error "RKI4_MMA_MUC stage 1 covers RNK<8 AOS+BIAS builds only"
 #endif
 // ALLG (general tensor-core projection, G in {4, 8}): scoped to the AOS+BIAS
-// build (the six-slab loop stays G8-flagship). MUC is excluded: mu rides the
+// build (the six-slab loop stays G8). MUC is excluded: mu rides the
 // mma's dead basis columns in a G8-fragment order the G4 tile does not read
 // (and PK2 wants those columns for page packing). FOLDR is excluded in v1:
 // its epilogue publishes the b-octet fold rows unconditionally (G4 models cap
@@ -234,12 +222,12 @@ __device__ __forceinline__ unsigned r8_hi(unsigned w) {
 #if defined(RKI4_MMA_ALLG) && defined(RKI4_MMA_FOLDR)
 #error "RKI4_MMA_ALLG v1 excludes RKI4_MMA_FOLDR (b-octet fold rows)"
 #endif
-// RKI4_MMA_SCREEN (doc 26): certified-screen kernel. Needs the AOS record
+// RKI4_MMA_SCREEN: certified-screen kernel. Needs the AOS record
 // (+ the nrmC pad field) and the BIAS int-mma; FLAT-domain semantics.
 #if defined(RKI4_MMA_SCREEN) && (!defined(RKI4_MMA_AOS) || !defined(RKI4_MMA_BIAS))
 #error "RKI4_MMA_SCREEN requires RKI4_MMA_AOS + RKI4_MMA_BIAS"
 #endif
-// RKI4_MMA_FOLDR (doc 27d, red-team-approved): in-register pmax fold at the
+// RKI4_MMA_FOLDR: in-register pmax fold at the
 // S-write site; FLAT+AOS only, excludes the refuted/probe loop arms.
 #if defined(RKI4_MMA_FOLDR) && (!defined(RKI4_MMA_FLAT) || !defined(RKI4_MMA_AOS) || defined(RKI4_MMA_S1PROBE) || defined(RKI4_CP_NODT) || defined(RKI4_CP_NOEXP))
 #error "RKI4_MMA_FOLDR requires FLAT+AOS; excludes probe arms"
@@ -253,13 +241,13 @@ __device__ __forceinline__ unsigned r8_hi(unsigned w) {
 // which cost a resident block per SM and 1.7x at p32 long ctx).  Host
 // dispatch picks it from the runtime G; the g-tile LOOP remains the general
 // path for G > 4 -- template specialization, not a runtime fallback.
-// OCCUPANCY (L4, measured): the flagship page-16 G4 d=128 kernel is
+// OCCUPANCY (L4, measured): the page-16 G4 d=128 kernel is
 // register/occupancy-bound at 16K+ (the 3-deep pipeline REGRESSED,
-// register-bound; ours_doc/RKI4_KERNELS.md L1 NEG).  A min-blocks=6 launch
+// register-bound).  A min-blocks=6 launch
 // bound trades a few registers for one extra resident CTA/SM -> a
 // bitwise-safe ~5% score win (16K 10.76 -> 10.23us, 64K 29.5 -> 28.4) with
 // NO result change (launch_bounds is math-invariant, G1 re-certified).
-// Applied ONLY to the page-16 d=128 G4 instantiation (the paper flagship):
+// Applied ONLY to the page-16 d=128 G4 instantiation:
 // the page-32 kernel has a HEAVIER per-page register profile and min-blocks
 // 6 REGRESSED it (measured p32 128K 30.6 -> 32.9), so PGT==16 is the exact
 // guard.  Every other geometry keeps min-blocks=0 (unconstrained), so it is
@@ -304,7 +292,7 @@ void rki4_score_kernel(
     float* __restrict__ gpmax_out,         // PMAX FOLD: (group, 8, gridDim.z)
     int*   __restrict__ ghist_out,         //   chunk maxima + ghist zeroing;
                                            //   nullptr = fold off (dead code)
-    const float* __restrict__ Kflat,       // FLAT (doc 18): per-(kh,g) shift
+    const float* __restrict__ Kflat,       // FLAT: per-(kh,g) shift
                                            //   constants; nullptr = LSE path
     const int* __restrict__ sl_rope,       // NOROPE (round A): seq_lens
     const __nv_bfloat16* __restrict__ csc_rope,  // (1M, 64) bf16 cos|sin
@@ -331,14 +319,14 @@ void rki4_score_kernel(
     // instead (below). So PIPE stays G4-only.
 #ifdef RKI4_MMA
 #ifdef RKI4_MMA_ALLG
-    // ALLG (rank campaign v2, 2026-07-26): the int8 tensor-core projection for
-    // EVERY GQA group size at d128, not just the G8 flagship -- G<8 models
+    // ALLG: the int8 tensor-core projection for
+    // EVERY GQA group size at d128, not just the G8 configuration -- G<8 models
     // (Llama/Qwen G4 class) ride the same m16n8k32 chain with the dead A rows
     // (heads >= G) zeroed at staging and the b-octet tile elided at G <= 4.
     // The mma is integer-exact, so score_h is BITWISE equal to the dp4a
     // score_tile path it replaces (gate: tests/gate_rank_mma.py). The G8
     // instantiation compiles VERBATIM the non-ALLG source (guards live only
-    // in the G4-template branch) -> flagship codegen untouched.
+    // in the G4-template branch) -> specialized codegen untouched.
     constexpr bool USE_MMA = (G8 || G4) && (DHEAD == 128);
 #else
     constexpr bool USE_MMA = G8 && (DHEAD == 128);
@@ -488,7 +476,7 @@ void rki4_score_kernel(
         // ALLG: heads >= G have UNINITIALIZED q8e/q8o rows (staging loops run
         // gg < G only). Zero their A fragments so the dead C rows are exact
         // zeros, not garbage. Compiled ONLY into the G4-template instantiation
-        // (G8 promises G == 8): the flagship SASS stays verbatim.
+        // (G8 promises G == 8): the specialized SASS stays verbatim.
         if constexpr (G4) {
             if (gidm >= G) {
                 #pragma unroll
@@ -596,7 +584,7 @@ void rki4_score_kernel(
             p_rec + RO_VS_L + (long)vc * 2);
         smu = *reinterpret_cast<const __nv_bfloat16*>(p_rec + RO_MUS_L);
 #else
-        // rank campaign v2: the six-slab reader is rank-parametric like the
+        // the six-slab reader is rank-parametric like the
         // AOS one -- V/vs columns exist only for rr < RNK (clamp; score_tile
         // zeroes qt for rr >= RNK), and the per-token coeff stride is RNK
         // bytes (uint2 @r8, unsigned @r4, ushort @r2). RNK==8 compiles
@@ -674,7 +662,7 @@ void rki4_score_kernel(
             // spans only the RNK live basis lanes, matching the oracle.  For
             // RNK==8 (rr in [0,8)) the predicate is compile-time always-true
             // -> folded away, r8 SASS verbatim.  Was AOS-only; now covers the
-            // rank-parametric six-slab lane too (rank campaign v2).
+            // rank-parametric six-slab lane too.
             float qt = (rr < RNK) ? ((float)acci * qsc[g] * __bfloat162float(sv))
                                   : 0.f;
             // ---- phase 1b: mu dot, MUW dp4a + 3 xor-shfl -------------- //
@@ -745,7 +733,7 @@ void rki4_score_kernel(
     int p = wid;
     if constexpr (USE_MMA) {
 #ifdef RKI4_MMA
-        // ----- int8 tensor-core projection loop (G8 d128 flagship) --------- //
+        // ----- int8 tensor-core projection loop (G8 d128 configuration) --------- //
         // Per page: (1) load this lane's mu/C/cs (rr=lane&7, for phase-1b + the
         // token reconstruction), (2) mma the whole GQA-group projection into
         // qt_sh, (3) run phase-1b (mu.q) + phase-2 (16-token LSE) for all 8
@@ -773,7 +761,7 @@ void rki4_score_kernel(
         // rows belong to the NEXT kv-head. BOFF=0 aliases the b-side decls
         // onto the (live) a-side so every read is safe; the b tile calls are
         // compile-time elided below. G8: BOFF=4 reproduces the source
-        // verbatim -> flagship SASS unchanged.
+        // verbatim -> specialized SASS unchanged.
         constexpr int BOFF = G8 ? 4 : 0;
         const float* qt_a = &qt_sh[warp][gl][0];
         const float* qt_b = &qt_sh[warp][gl + BOFF][0];
@@ -782,7 +770,7 @@ void rki4_score_kernel(
         const float qsc_m = qsc[gidm];
         const float qsc_a = qsc[gl], qsc_b = qsc[gl + BOFF];
 #ifdef RKI4_MMA_FLAT
-        // FLAT (doc 18): per-head shift constants for the mass exps.
+        // FLAT: per-head shift constants for the mass exps.
         // (BOFF clamps the b-read at the G4-template; b is elided there.)
         const float K_a = Kflat[kh * G + gl], K_b = Kflat[kh * G + gl + BOFF];
 #else
@@ -825,7 +813,7 @@ void rki4_score_kernel(
             const float mud = md * qscg * __bfloat162float(smu);
 #endif
 #ifdef RKI4_MMA_FLAT
-            // FLAT-MASS (doc 18): mass = sum_t exp(l_t - Kg). No per-page
+            // FLAT-MASS: mass = sum_t exp(l_t - Kg). No per-page
             // max pass, no rescale chain, no log; Kg validity is guarded
             // select-side via pmax finiteness. tokv math is VERBATIM the
             // LSE2 pass-1 form; only the reduction after it changes.
@@ -852,7 +840,7 @@ void rki4_score_kernel(
                 const float tok = sm_scale * (dt * __bfloat162float(sc[tt])
                     + mud);
 #ifdef RKI4_CP_NOEXP
-                // CRITICAL-PATH PROBE (timing-only, doc 19 pre-check):
+                // CRITICAL-PATH PROBE (timing only):
                 // exp -> add; keeps the tok dependence, removes the XU op.
                 esf += (tok - Kg);
 #else
@@ -864,8 +852,8 @@ void rki4_score_kernel(
                 esf += __shfl_xor_sync(~0u, esf, st);
             if (rr == 0) *Sp = esf;
             // FOLDR/HMAX: hand the final mass back so call sites fold the
-            // per-group max in a plain SSA register (red-team ruling: no
-            // captured-pointer accumulators -- a removed-arm precedent, see REFUTED_ARMS_INDEX.md).
+            // per-group max in a plain SSA register rather than through a
+            // captured pointer.
             return esf;
 #elif defined(RKI4_MMA_LSE2)
             // Two-pass LSE: pass 1 = pure max (FMNMX only), pass 2 = ONE exp
@@ -2027,7 +2015,7 @@ void rki4_score_kernel(
             compute_page(p, va, mua, ca, vsa, musa, csa);
         }
     }
-    // ---- PMAX FOLD epilogue (SELECT_KERNEL_CAMPAIGN.md 8): emit per-CTA
+    // ---- PMAX FOLD epilogue: emit per-CTA
     // per-g maxima of the score_h entries THIS CTA just wrote, replacing the
     // sel_pmax kernel's full re-read sweep, and zero this group's pass-0
     // ghist (which sel_pmax owned). hm downstream becomes a max over the
@@ -2046,7 +2034,7 @@ void rki4_score_kernel(
         __shared__ float foldm[NW][8];
 #ifdef RKI4_MMA_FOLDR
         if constexpr (USE_MMA) {
-            // FOLDR (doc 27d): the per-group maxima were folded in registers
+            // FOLDR: the per-group maxima were folded in registers
             // at the S-write sites; publish the warp's two group slots and
             // skip the 8.39MB S re-scan entirely. Same page sets, fp max is
             // order-exact -> gpmax bitwise-equal to the scan (gated).
@@ -2055,8 +2043,8 @@ void rki4_score_kernel(
                 foldm[warp][gl + 4] = fold_b;
             }
         } else {
-            // non-flagship instantiations (no register fold): keep the scan
-            // (compile-correct; the fold host entries assert flagship-only)
+            // other instantiations (no register fold): keep the scan
+            // (compile-correct; the fold host entries assert the specialized geometry)
             const int fg = lane >> 2, fs = lane & 3;
             float fm = -CUDART_INF_F;
             if (fg < G) {
@@ -2403,7 +2391,7 @@ void rki4_score_bt_aos_fold(torch::Tensor q, torch::Tensor rec,
 #endif
 }
 
-// FLAT-MASS entry (doc 18): identical checks/launch to rki4_score_bt_aos
+// FLAT-MASS entry: identical checks/launch to rki4_score_bt_aos
 // plus the per-(kh,g) shift tensor. Compiled meaningfully only under
 // RKI4_MMA_FLAT (otherwise the kernel ignores Kflat and computes LSE --
 // callers must not route here without the flag; the python side gates).
@@ -2457,7 +2445,7 @@ void rki4_score_bt_aos_flat(torch::Tensor q, torch::Tensor rec,
 #endif
 }
 
-// FLAT+FOLD combined entry (doc 27c GO): the FLAT mass score with the PMAX
+// FLAT+FOLD combined entry: the FLAT mass score with the PMAX
 // FOLD epilogue armed (gpmax/ghist non-null). The fold epilogue re-reads
 // the S values this launch wrote, so it is score-domain-agnostic; under
 // FLAT it emits per-chunk MASS maxima -- exactly what sel_pmax computed --
@@ -2620,7 +2608,7 @@ void rki4_score_bt(torch::Tensor q, torch::Tensor v4, torch::Tensor vs,
 
 #ifdef RKI4_MMA_SCREEN
 // ---------------------------------------------------------------------------
-// Certified-screen pass (doc 26).  Per (page, kv-head): the EXACT int-mma
+// Certified-screen pass.  Per (page, kv-head): the EXACT int-mma
 // q.V projection (verbatim BIAS chain), then dt for ALL 16 tokens x 8 heads
 // in ONE m16n8k8 bf16 HMMA with fp32 accumulation (c8 is EXACT in bf16;
 // the only error source is qt's bf16 rounding), exact exps, and a rigorous
@@ -2654,7 +2642,7 @@ void rki4_screen_kernel(
     const float sm_scale, const int n_kv, const int G, const int MP,
     const int zsp_n, const long q_sr, const long q_sh, const long bt_sr,
     const long P_dense) {
-    static_assert(PGT == 16 && DHEAD == 128, "screen covers the flagship");
+    static_assert(PGT == 16 && DHEAD == 128, "screen requires PGT=16 and DHEAD=128");
     const int r = blockIdx.y, kh = blockIdx.x;
     const int zsp = blockIdx.z, tid = threadIdx.x;
     const int warp = tid >> 5, lane = tid & 31;
@@ -2937,7 +2925,7 @@ void rki4_score_bt_aos_screen(
     TORCH_CHECK(Kflat.is_contiguous() && Kflat.scalar_type() == torch::kFloat
                 && Kflat.numel() == (long)n_kv * G, "Kflat");
     TORCH_CHECK(q.size(2) == 128 && G == 8,
-                "screen covers the G8 d128 p16 flagship");
+                "screen covers the G8 d128 p16 configuration");
     dim3 grid(n_kv, (unsigned)n_req, (unsigned)zsplit);
     auto stream = at::cuda::getCurrentCUDAStream();
     rki4_screen_kernel<16, 128, true><<<grid, TB, 0, stream>>>(
@@ -3043,7 +3031,7 @@ def _get(verbose: bool = False):
         if _os.environ.get("LOCKS_PTXAS_V"):       # register/occupancy report
             _cf += ["-Xptxas=-v"]
         if _os.environ.get("RKI4_MMA"): _cf += ["-DRKI4_MMA"]
-        # RKI4_PACK (rank campaign v2, r4/r2 systems opt): pack 8/RNK pages per
+        # RKI4_PACK: pack 8/RNK pages per
         # warp into the m16n8k32 mma's 8 fixed basis columns so a rank-4 summary
         # fills all 8 columns (page0 -> cols 0-3, page1 -> cols 4-7) and issues
         # HALF the (rank-independent) mma per page. Six-slab default variant
@@ -3077,28 +3065,20 @@ def _get(verbose: bool = False):
             _cf += ["-DLOCKS_RANKMAP"]
         if _kj := _os.environ.get("LOCKS_RANKMAP_KJ"):
             _cf += [f"-DLOCKS_RANKMAP_KJ={int(_kj)}"]
-        # BIAS landed DEFAULT-ON 2026-07-16 (byte-gate PASS + event-time win
-        # -5.3%/-8.4% at 256K/1M on top of SRED: it shortens the dependent
-        # chain off the stall-carrying cw load; SCORE_KERNEL_ISSUE_BOUND.md
-        # section 9). RKI4_MMA_BIAS=0 is the explicit kill switch.
+        # BIAS uses XOR+vsub4 expansion to shorten the integer dependency chain.
+        # RKI4_MMA_BIAS=0 disables it.
         if _os.environ.get("RKI4_MMA_BIAS", "1") != "0":
             _cf += ["-DRKI4_MMA_BIAS"]
-        # PEEL landed DEFAULT-ON 2026-07-16 (byte-gate PASS, -3.4%/-4.1% at
-        # 256K/1M on SRED+BIAS; exact tt=0 closed form skips 2 exps/tile).
-        # RKI4_MMA_PEEL=0 is the explicit kill switch.
+        # PEEL uses the closed form at tt=0 to skip two exponentials per tile.
+        # RKI4_MMA_PEEL=0 disables it.
         if _os.environ.get("RKI4_MMA_PEEL", "1") != "0":
             _cf += ["-DRKI4_MMA_PEEL"]
-        # SRED landed DEFAULT-ON 2026-07-16 (byte-gate PASS + event-time win,
-        # ours_doc/SCORE_KERNEL_ISSUE_BOUND.md section 7). RKI4_MMA_SRED=0 is
-        # the explicit kill switch (compiles the pre-SRED loop).
+        # Strength-reduced addressing is enabled by default.
+        # RKI4_MMA_SRED=0 compiles the unmodified addressing loop.
         if _os.environ.get("RKI4_MMA_SRED", "1") != "0":
             _cf += ["-DRKI4_MMA_SRED"]
-        # LSE2 landed DEFAULT-ON 2026-07-16 night (BT-shape re-profile: kernel
-        # ISSUE-bound, LSE2 -7.3%/-7.2% free-clock at 512K/1M shapes; cmpv
-        # selection-identity gate PASS; token-equality PASS; E2E 512K +2.7%,
-        # 1M +1.8%, 256K neutral -- SCORE_KERNEL_ISSUE_BOUND.md section 13).
-        # The old dense-1M refutation was build-vintage-specific (dense now
-        # also faster). RKI4_MMA_LSE2=0 is the explicit kill switch.
+        # LSE2 uses the optimized exponential/log-sum-exp path.
+        # RKI4_MMA_LSE2=0 selects the alternate implementation.
         if _os.environ.get("RKI4_MMA_LSE2", "1") != "0":
             _cf += ["-DRKI4_MMA_LSE2"]
         # Fix1 A-fragment occupancy knob (candidate experiment): default B
@@ -3109,7 +3089,7 @@ def _get(verbose: bool = False):
         if _os.environ.get("LOCKS_FIX1_CARRYROW"): _cf += ["-DLOCKS_FIX1_CARRYROW"]
         if _os.environ.get("RKI4_MMA_AOS"): _cf += ["-DRKI4_MMA_AOS"]
         if _os.environ.get("RKI4_MMA_ALLG"):
-            # ALLG (rank campaign v2): tensor-core projection for G4 models.
+            # ALLG: tensor-core projection for G4 models.
             # Requires the AOS build; excludes MUC (kernel #errors enforce).
             _cf += ["-DRKI4_MMA_ALLG"]
         if _os.environ.get("RKI4_MMA_PFR"): _cf += ["-DRKI4_MMA_PFR"]
@@ -3124,14 +3104,7 @@ def _get(verbose: bool = False):
             _cf += ["-DRKI4_MMA_MUC"]
         if _os.environ.get("LOCKS_SCREEN"): _cf += ["-DRKI4_MMA_SCREEN"]
         if _os.environ.get("LOCKS_PMAX_FOLDR"): _cf += ["-DRKI4_MMA_FOLDR"]
-        # Removed opt-in arms (2026-07-21 cleanup, Wave 3a; each REFUTED with
-        # its mechanism in ours_doc/REFUTED_ARMS_INDEX.md; recover from git
-        # tag pre-cleanup-2026-07-21): RKI4_NOUNPACK, RKI4_CUNROLL_N,
-        # RKI4_CPASYNC, RKI4_RING, RKI4_MMA_CPA, RKI4_MMA_DEDUP,
-        # RKI4_MMA_QREG, RKI4_MMA_CPRMT, RKI4_MMA_SVFOLD, RKI4_MMA_OCC10,
-        # RKI4_MMA_STAGE, RKI4_MMA_VCP, RKI4_MMA_OCC9, RKI4_MMA_ILV2,
-        # RKI4_MMA_ACC2, RKI4_MMA_DT2, LOCKS_BTPF, RKI4_NW.
-        # Rank knob (doc 19/21): ONE env drives the python layout
+        # Rank knob: ONE env drives the python layout
         # (rki4_state.RNK) and the kernel -DRNK; they assert-match at import.
         if _rk := _os.environ.get("LOCKS_RKI4_RANK"): _cf += [f"-DRNK={int(_rk)}"]
         # ROPE GEOMETRY (model-agnostic, 2026-07-22): the NOROPE/QFIRST_CO
@@ -3185,8 +3158,8 @@ def auto_zsplit(n_req: int, n_kv: int, max_pages: int, mult=None) -> int:
 def _lowbatch_mult(n_req: int, max_pages: int, G: int, d: int):
     """Low-batch (n_req <= 4) CTAs/SM target for auto_zsplit, mma-path-aware.
 
-    Returns None for every path except the RKI4_MMA G8-d128 flagship, so the
-    dp4a kernel and all non-flagship geometries keep the shipped 5*SM EXACTLY
+    Returns None for every path except the RKI4_MMA G8-d128 configuration, so the
+    dp4a kernel and all other geometries keep the shipped 5*SM EXACTLY
     (zsplit is a bitwise-invariant launch knob, but this keeps the default
     untouched).  The mma kernel frees registers (96 -> 56) to hold 9 CTAs/SM,
     and its now-dominant stall is the un-pipelined V-load long_scoreboard --
@@ -3210,7 +3183,6 @@ def _lowbatch_mult(n_req: int, max_pages: int, G: int, d: int):
         # monotone worse toward more waves (4224 CTAs = +21%). 128K keeps
         # mult 8 (old formula already 8); <=64K keeps 5 (unmeasured today,
         # old measured optimum). Bitwise-invariant launch knob; matched-pair
-        # E2E gated before this landed (SCORE_KERNEL_ISSUE_BOUND.md 14).
         return int(ov) if ov else max(5, min(8, max_pages // 1024))
     return None
 
@@ -3228,7 +3200,7 @@ def _pack_aos(v4, vs, c8, cs, mu8, mus):
         return rec
     n_kv, P, rnk, dh = v4.shape
     assert rnk == 8 and dh == 64 and c8.shape[2] == 16, \
-        "AOS pack covers the p16 d128 flagship only"
+        "AOS pack covers the p16 d128 configuration only"
     rec = torch.zeros(n_kv, P, 832, dtype=torch.uint8, device=v4.device)
     rec[..., 0:512]   = v4.reshape(n_kv, P, 512)
     rec[..., 512:640] = mu8.view(torch.uint8).reshape(n_kv, P, 128)
@@ -3361,7 +3333,7 @@ def rki4_score_only(st, layer: int, q, block_table, seq_lens, n_req: int,
         # nsys TAUCCHK: the six-array BT kernel was 89.9us/layer = 2.2x dense).
         if (os.environ.get("LOCKS_FLAT", "0") == "1"
                 and os.environ.get("LOCKS_PMAX_FOLD", "0") == "1"):
-            # FLAT+FOLD (doc 27c GO): mass score + folded pmax epilogue;
+            # FLAT+FOLD: mass score + folded pmax epilogue;
             # the select chain runs pmax_done (sel_pmax deleted).
             if getattr(st, "_flat_K", None) is None:
                 st._flat_K = torch.full(
@@ -3378,8 +3350,8 @@ def rki4_score_only(st, layer: int, q, block_table, seq_lens, n_req: int,
                 st._sp_gpmax, st._sp_ghist, st._flat_K_cur, float(scale),
                 int(z), int(n_req))
         elif os.environ.get("LOCKS_FLAT", "0") == "1":
-            # FLAT-MASS (doc 18): route to the _flat entry with this layer's
-            # per-head shifts. Seed = constant (doc 18d: any K is rank-exact;
+            # FLAT-MASS: route to the _flat entry with this layer's
+            # per-head shifts. Seed = constant (any K is rank-exact;
             # the per-step update self-tightens); scratch allocates on the
             # eager seed pass (pre-capture).
             if getattr(st, "_flat_K", None) is None:
@@ -3412,18 +3384,12 @@ def rki4_score_only(st, layer: int, q, block_table, seq_lens, n_req: int,
     else:
         # rank v2 (2026-07-27): the six-slab lane is rank-parametric (RNK-width
         # coeff loads + clamped dead-column reads + the pre-existing epilogue
-        # gating), so RNK<8 rides the FULL flagship lane set here -- the v1
-        # "AOS entries only" assert is retired (user ruling: r4/r2 must never
-        # be worse than r8 at any context).
+        # gating), so all supported ranks use the same kernel paths.
         v4, vs, c8, cs, mu8, mus, _tag = st.layer_state(layer)
-        # ``st._q_preroped`` (set by the attention impl before EVERY select, and
-        # by the co op's own absorbed branches): the rope-absorbing lanes do not
-        # absorb at every token count.  LOCKS_QFIRST_CO absorbs at nt==1 only;
-        # at nt>1 its op ran the stock fused F.linear + in-place vllm rotary, so
-        # q arrives ALREADY roped and the staging prelude must not rope it a
-        # second time.  Default False = the pre-2026-07-22 behaviour.
+        # The attention implementation records whether q is already roped.
+        # Skip the staging rotation in that case to avoid applying RoPE twice.
         if _NOROPE and not getattr(st, "_q_preroped", False):
-            # NOROPE (round A): the forward's rope kernel is deleted; the
+            # NOROPE: the forward's rope kernel is omitted; the
             # scorer ropes q in its staging prelude (pos = sl-1 from the
             # metadata seq_lens) and publishes the roped bf16 bytes to
             # st.q_rope for the split kernels.  _csc_cache is wired by

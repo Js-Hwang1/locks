@@ -18,9 +18,7 @@ plain ``copy_`` per crossing -- the per-crossing eager work is now 2 copies
 
 Stage math = ``rki4_build._write_pre`` / ``_write_post`` -- the SAME
 functions the eager path runs, so the replayed kernels are bit-identical
-(standalone gates G1-G3 in scratch_qgemv/gate_tailgraph.py incl. the
-changed-block replay; in-engine: suite both flag states + PTAB step-40
-same-arm EXACT with the capture sentinel verified).
+(verified through summary-byte equality and page-selection checks).
 
 MEM-ARM K SOURCE: ``tier.gather_k_blocks`` is host-branchy (``.any()``
 syncs, boolean-mask shapes, CPU ``index_select`` on the pinned pool) ->

@@ -33,13 +33,6 @@ holds for non-batched requests too (the prototype's #1 root cause was an
 under-sized bound + a decode-only free policy). ``assert_capacity`` states the
 bound explicitly.
 
-SCAFFOLD STATUS. Persistent buffers + the ``begin_step`` ORDERING + the
-invariant asserts are real. The sub-step bodies (vflush_clear / flush_collect /
-flush_copy / valloc / vslot) are CORRECT torch references (host-synchronizing,
-not graph-safe), each marked TODO to port to the graph-safe kernels that already
-exist in ``vllm/kernels/dram_tier.py`` (``_p2_*``). The write path (scatter V ->
-v_pool, in-graph, replaces reshape_and_cache) is the documented FOLLOW-UP; see
-tier/README.md.
 """
 from __future__ import annotations
 
@@ -387,7 +380,7 @@ class Staging:
           5. valloc        -- ... reassigns freed vb to this step's pages
           6. vslot         -- fill v_slot_mapping from the (re)allocated vbo
         The scatter of V into v_pool happens in-graph AFTER begin_step (write
-        path, FOLLOW-UP), so flush_copy in step N reads content settled by
+        path), so flush_copy in step N reads content settled by
         step<N and valloc's reuse is safe.
         """
         if n_tokens > self.max_tokens:

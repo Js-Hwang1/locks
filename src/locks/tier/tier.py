@@ -11,13 +11,8 @@ graph, like the r8 refresh): it runs the residency invalidation then the staging
 stage/flush/alloc lifecycle in the fixed I4 order, and (in debug) checks all four
 invariants. ``TierVSource`` is what Stage B consumes as the ``V_SRC==1`` source,
 mirroring ``ResidentVSource`` -- it carries the tier's pointer union WITHOUT the
-decode kernel knowing any tier internals (LOCKS_DESIGN.md 8.1).
+decode kernel knowing any tier internals.
 
-SCAFFOLD: the tier ALLOCATES and its lifecycle bookkeeping RUNS (invariants
-exercised). The actual V byte movement (write-path scatter, flush copy, residency
-gather) and the ``V_SRC==1`` tiered decode load are the documented FOLLOW-UP; see
-tier/README.md. mem-v therefore runs correct-by-fallback (stock FA over resident
-V) today while the tier machinery is validated in shadow.
 """
 from __future__ import annotations
 
@@ -82,7 +77,7 @@ class Tier:
         # the decode split kernel (bs=1 K8 path).  Eager alloc (capture).
         self.s3_tab = torch.zeros((num_layers, n_kv, max_pages, 4),
                                   dtype=torch.int32, device=self.device)
-        # FA1 landing (fetch-all design, user 2026-07-19): the per-layer
+        # FA1 landing buffers hold the per-layer
         # attention working set, selection-indexed -- (n_kv, LCAP) pages of
         # K and V (int16 bit copies) + per-page epoch flags.  ~4MB each.
         self.FA1_LCAP = 256
@@ -96,15 +91,10 @@ class Tier:
                                       device=self.device)
         self.fa1_flags = torch.full((2, n_kv * self.FA1_LCAP), -1,
                                     dtype=torch.int32, device=self.device)
-        # FA1-v3 (R2-EXACT): PER-LAYER landings, one slot per attended page
-        # (LCAP3 = the R1 budget 128 -- NO padding, NO extra slots: the
-        # buffer IS the attended set, ~168MB K+V total at the flagship) +
-        # one {blk,gen} int64 tag per slot.  The tag lets the fetch SKIP
-        # bytes already landed and unchanged (traffic -> true churn); a
-        # rewritten block's gen bump auto-invalidates.  NOT a cache: no
-        # admission, no eviction, size == attended set exactly; the split
-        # falls back to the racy pinned read on any tag miss (I2).
-        # Allocated only under the flag (168MB).
+        # Per-layer landing buffers hold 128 attended pages per KV head.
+        # Each slot has a {block, generation} tag, so unchanged pages can
+        # reuse landed bytes. A generation change invalidates the tag.
+        # The decode kernel falls back to pinned reads on a tag miss (I2).
         if os.environ.get("LOCKS_MEM_FA1_V3", "0") == "1":
             self.FA1_LCAP3 = 128
             _le3 = n_kv * self.FA1_LCAP3 * page * d
@@ -142,55 +132,23 @@ class Tier:
                             n_seqs: int = 1,
                             budget_pages: int | None = None,
                             cap: int | None = None) -> int:
-        """Working-set-proportional hot-buffer sizing (measured; scratch_memopt3).
+        """Size the hot buffer from the selected working set.
 
-        The hot buffer's ONLY job is to keep the REUSED selected pages resident so
-        a decode step re-reads them for free instead of re-fetching over PCIe.
-        The hot-hit rate is a stable function of ``S / b`` (slots per per-unit
-        budget ``b``), NOT of ``S`` absolutely -- measured on the shipped exact-LRU
-        gather over real Llama-3.1-8B RULER selections at 16/32/64/128K:
+        ``budget_frac`` is the selected fraction of non-protected pages.
+        ``max_pages`` is the maximum page count per request. The pool is shared
+        by ``n_seqs`` concurrent requests within each layer and KV head.
 
-            S/b   1.0   1.5   2.0   3.0   4.0   6.0
-            hit   .65   .78   .83   .91   .95   .98
+        For one request, reserve ``target_ratio`` times the selectable-page
+        budget, plus sink and window pages. For batched requests, reserve one
+        attended set per request, using ``budget_pages`` when specified. This
+        limits per-request VRAM use as batch size grows. ``LOCKS_MEM_BATCH_HOT=0``
+        applies the single-request sizing rule to each request instead.
 
-        So sizing ``S = target_ratio * b`` fixes BOTH the hit rate (~.98 at r=6,
-        ~.95 at r=4) AND the resident-V fraction (= r * budget) independent of
-        context.  A FIXED ``S`` (e.g. 2048) instead gives a context-varying
-        resident fraction -- >100% of V below 32K (the offload is then a net LOSS)
-        and only 25% at 128K -- and a hit rate that swings .91..>.99.  Sizing to
-        the working set is the memory win: resident-V = r*budget of the full V, so
-        the saving SCALES as 1/budget (16-25x at 1%, 1.7-2.5x at 10%).  hot_slots
-        does NOT affect output bytes (a miss re-reads identical V from the pinned
-        pool) -- it is a pure VRAM<->fetch-cost knob, so any value stays bitwise.
-
-        ``budget_frac`` = per-step selected page fraction (1-cr); ``max_pages`` =
-        the longest per-unit page count (max_model_len/page). ``n_seqs`` =
-        concurrent requests SHARING each (layer, kv-head) slot pool: the hot
-        working set is per-REQUEST-unit, so S must scale with the batch
-        (measured: S sized for one request at bs8 thrashes -- every step
-        misses hundreds of pages per unit and the bounded CLOCK probe burns
-        its whole budget; the v2 section-5 hot column at bs51 is likewise
-        ~51x the bs1 cell). Caps at ``n_seqs * max_pages`` (never size past
-        every context) and floors at ``floor``.
-
-        BATCH (n_seqs > 1) IS R2-EXACT (bs>1 campaign, 2026-07-21): per-seq
-        slots = the ATTENDED SET exactly (``budget_pages`` selectable pages +
-        sink + win = budget_tokens/page under the inclusive-budget ruling;
-        fraction-derived b when ``budget_pages`` is unset), NOT target_ratio*b.
-        The hr-scaled formula at batch reserved working-set MULTIPLES per
-        sequence and clamped to n_seqs*max_pages = bs x full-ctx KV -- measured
-        hot=81.29 GiB at 32K/bs32 and 121.02 GiB at 128K/bs32 -> vLLM boot
-        death "No available memory for the cache blocks"
-        (results/{bmap,batch32/baseline}/logs/locks-mem_tp1_ctx32768.log) --
-        AND was a hot cache larger than the attended set, the structure the
-        R2 memory-exact ruling forbids.  Misses stay bitwise (the pinned-pool
-        read path serves identical bytes); pool size is a pure VRAM<->fetch
-        knob, so this is residency sizing only, no numerics surface.  bs=1
-        (n_seqs == 1) takes the legacy branch untouched -- bit-inert by
-        construction.  Kill switch LOCKS_MEM_BATCH_HOT=0 restores the legacy
-        batch sizing (boot-infeasible at >=32K/bs32 on 96 GiB; kept for A/B).
-        memplan.build_plan calls THIS function with THESE args -- the plan
-        and the Residency alloc stay mirrored by construction."""
+        The result is capped at the total page count and floored at ``floor``.
+        Changing the pool size affects fetch traffic, not attention values:
+        misses fetch the same bytes from the pinned pool. The memory planner
+        uses this function to keep planned and allocated residency consistent.
+        """
         selectable = max(1, int(max_pages) - sink - win)
         b = max(1, math.ceil(float(budget_frac) * selectable))
         ns = max(1, int(n_seqs))
@@ -210,15 +168,13 @@ class Tier:
 
         ``cfg.hot_slots <= 0`` requests AUTO working-set-proportional sizing
         (:meth:`recommend_hot_slots`) from the configured budget + ``max_pages``;
-        any positive ``hot_slots`` is honored verbatim (the default 2048 path is
-        unchanged, so every gate is byte-for-byte identical)."""
+        any positive ``hot_slots`` is honored verbatim."""
         if not cfg.is_mem:
             raise ValueError(f"Tier requires a mem variant, got {cfg.variant!r}")
         hot_slots = cfg.hot_slots
         if hot_slots is None or hot_slots <= 0:
-            # coverage mode has no fixed page fraction; the measured attended
-            # fraction at the flagship coverages is ~.10-.15, so size generously
-            # (over-provisioning only costs a bit of VRAM, never correctness).
+            # Coverage mode has no fixed page fraction. Use 0.15 for automatic
+            # sizing; the pool size affects residency, not correctness.
             eff_budget = cfg.budget if cfg.budget is not None else 0.15
             hot_slots = cls.recommend_hot_slots(
                 eff_budget, max_pages, n_seqs=max_reqs,
@@ -381,7 +337,7 @@ class Tier:
         return pend, incoming
 
     # --------------------------------------------------------------------- #
-    # FOLLOW-UP hooks (documented; not wired in the scaffold).              #
+    # Tier access hooks.              #
     # --------------------------------------------------------------------- #
     def write_kv(self, lidx, value, n_tokens, key=None) -> None:
         """In-graph write path (K+V-resident scaffold): scatter this step's V
@@ -710,13 +666,9 @@ class TierVSource:
     a compile-time ``V_SRC==1`` branch inside the decode kernel; this object
     supplies the pointer UNION that branch needs.
 
-    SCAFFOLD. ``args()`` returns the staging ``v_pool`` layer view as the primary
-    base so the shared decode wrapper's ``v_ptr, svb, svt, svh = vsource.args()``
-    line is satisfied and addresses valid memory (the current V_SRC==1 arm is a
-    documented resident-shaped fallback). The FULL union the follow-up kernel
-    consumes is exposed by ``union()``; wiring the extra pointers into the
-    kernel's V_SRC==1 arm is the follow-up. Until then mem-v decode delegates to
-    stock FA (backend/attn.py), so ``args()`` is never on a live tiered path.
+    ``args()`` supplies the staging-pool view and strides required by the
+    shared decode wrapper. ``union()`` exposes the hot, staged, and pinned
+    pointers used by the tiered decode kernel.
     """
 
     SRC_ID = 1
@@ -763,7 +715,7 @@ class TierVSource:
                 t.pool.dev_view, l, t.NB, t.residency.S)
 
     def union(self) -> dict:
-        """Full pointer union for the FOLLOW-UP V_SRC==1 decode load.
+        """Full pointer union for the V_SRC==1 decode load.
 
         The kernel selects, per (block, kv-head, token), among:
           * hot buffer     hot[lidx]      via page2slot[lidx][blk]  (complete+resident)

@@ -17,12 +17,12 @@ text); truncation for prompts over the model context MUST be middle-mode
 KVCOMP_TRUNC_MODE=middle).
 
 NOTE: SWE-bench_Verified has NO official *_oracle prompt variant on the hub;
-use lite-oracle (documented in ours_doc/BENCH_MATRIX.md).
+use lite-oracle or construct the Verified subset with build_verified_oracle().
 
 Scorer (generation-quality gate ONLY — not resolution)
 ------------------------------------------------------
 Actually RESOLVING instances requires the docker-based official harness (see
-scripts/swebench_eval_README.md). At generation time we extract the model
+the official SWE-bench evaluation documentation). At generation time we extract the model
 patch and report cheap validity stats:
 
     non_empty_pct     extracted patch is non-empty
@@ -54,7 +54,7 @@ DATASETS = {
                     "6fc5a85316392edbd1c2779120eeea362c535c82"),
     # full oracle variant (large; revision resolved at load time)
     "full-oracle": ("princeton-nlp/SWE-bench_oracle", "test", None),
-    # ---- SCAFFOLD (2026-07-24, ours_doc/SWEBENCH_DESIGN.md; awaiting user go) --
+    # Verified oracle prompts are constructed from the full oracle dataset.
     # SWE-bench VERIFIED (500) has NO native oracle `text` column, so it is built
     # at load time from the full oracle set (Path A) -- see build_verified_oracle.
     # The tuple is (verified_dataset, split, revision-or-None); the oracle text is
@@ -62,7 +62,7 @@ DATASETS = {
     "verified-oracle": ("princeton-nlp/SWE-bench_Verified", "test", None),
 }
 # Full-test oracle set whose `text` column we FILTER down to the 500 Verified
-# instance_ids (Path A in the design doc: no repo cloning, no Docker).
+# instance_ids (no repository cloning or Docker required).
 ORACLE_SOURCE = ("princeton-nlp/SWE-bench_oracle", "test", None)
 VERIFIED_N = 500
 
@@ -107,14 +107,14 @@ def load(subset: str = "lite-oracle", fraction: float = 1.0, seed: int = 0,
 
 
 # --------------------------------------------------------------------------- #
-# SCAFFOLD: Verified oracle-prompt builder (2026-07-24; ours_doc/SWEBENCH_DESIGN.md)
+# Verified oracle-prompt builder
 # --------------------------------------------------------------------------- #
 def build_verified_oracle():
     """Return an iterable of dicts with the SAME columns the *_oracle sets have
     (``instance_id``, ``repo``, ``base_commit``, ``patch``, ``text``, ...) for
     the 500 SWE-bench_Verified instances.
 
-    Path A (ours_doc/SWEBENCH_DESIGN.md §5; no Docker, no repo cloning).
+    Filter the prebuilt prompts without Docker or repository cloning.
     SWE-bench_Verified has NO official oracle ``text`` column on the hub, but
     Verified is a strict ``instance_id`` subset of full SWE-bench test, and
     ``princeton-nlp/SWE-bench_oracle`` (full test, ~2294 rows) already carries
@@ -152,7 +152,7 @@ def build_verified_oracle():
     rows = [eg for eg in oracle_full if eg["instance_id"] in verified_ids]
     assert len(rows) == VERIFIED_N, (
         f"expected {VERIFIED_N} Verified ids in the oracle set, got {len(rows)} "
-        f"(design doc §5: explain any short-fall before use)")
+        f"(the oracle set must cover every Verified instance)")
     return rows
 
 
@@ -235,22 +235,22 @@ def score(records: List[Record]) -> Dict[str, Any]:
         "gold_file_hit_pct": round(100.0 * n_goldhit / n, 2),
         "mean_patch_lines": round(total_lines / max(n_nonempty, 1), 1),
         "_note": "generation-quality gate only; resolution needs the official "
-                 "docker harness (scripts/swebench_eval_README.md)",
+                 "Docker evaluation harness",
     }
 
 
 # --------------------------------------------------------------------------- #
 # SCAFFOLD: real RESOLUTION scorer (wraps the official docker harness / sb-cli). #
-# Runs OFF-CLUSTER only -- GPU nodes have no docker/podman (design doc §2).      #
+# Runs OFF-CLUSTER only -- GPU nodes have no docker/podman.      #
 # --------------------------------------------------------------------------- #
 def score_resolution(preds_path: str, run_id: str,
                      dataset_name: str = "princeton-nlp/SWE-bench_Verified",
                      backend: str = "sbcli", max_workers: int = 8):
     """Turn a preds.jsonl into the official resolved-rate metric.
 
-    NOT YET IMPLEMENTED -- pending the user's resolution-host ruling (design doc
-    §2, §10). This is the REAL SWE-bench metric (score() above is only the
-    generation-quality gate). It shells out to one of:
+    Not implemented. Resolution requires an external evaluation backend.
+    Unlike score(), which checks generated patch structure, the external
+    harness applies patches and runs tests. Supported external options include:
 
       backend="sbcli"  : `sb-cli submit swe-bench_verified test \\
                             --predictions_path <preds_path> --run_id <run_id>`
@@ -267,13 +267,12 @@ def score_resolution(preds_path: str, run_id: str,
         {"n": 500, "resolved": <int>, "resolved_pct": <float>,
          "harness": "<backend>", "run_id": run_id, "report_path": "..."}
 
-    TODO(user-go): pick the backend, confirm the report JSON schema, parse
-    resolved / total out of it, and return the dict above.
+    Resolution scoring is not implemented here. Use the official SWE-bench
+    evaluation harness and import its resolved-instance report separately.
     """
     raise NotImplementedError(
         "swebench.score_resolution is SCAFFOLD only. Resolution must run "
-        "OFF-CLUSTER (no docker/podman on the GPU nodes). See "
-        "scripts/swebench_eval_README.md and ours_doc/SWEBENCH_DESIGN.md §2.")
+        "in the official SWE-bench evaluation harness with Docker support.")
 
 
 __all__ = ["load", "score", "score_resolution", "build_verified_oracle",

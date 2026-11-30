@@ -20,9 +20,8 @@ Because the attended keys for the selected chunks are RECONSTRUCTED and therefor
 absent from the paged cache, this path cannot use the paged sparse-token Triton
 kernel (which reads keys straight out of the cache).  The attention is done
 eagerly in torch over the assembled set; the set is at most B (<= 2048) tokens
-per KV-head, so this is a small dense matmul per (layer, step).  Accuracy runs are
-not timed (CLAUDE.md: ShadowKV's contribution we reproduce is its APPROXIMATION,
-not its throughput system), so no kernel work is warranted here.
+per KV-head. This eager implementation is used for accuracy evaluation,
+not for throughput benchmarking.
 
 State keyed by the sequence's first two physical blocks (mirrors src/quest,
 src/quest).  Achieved attended tokens/KV-head accumulate at layer 0 and are read

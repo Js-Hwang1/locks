@@ -98,35 +98,34 @@ the TP workers inherit the parent's stdout fd, every worker's
 how the worker-coverage assertions see all ranks.
 
 Prompts (8 RULER records @ 8K ctx) are built **once** per session (CPU only) and
-shared by every config, so all compared configs use byte-identical inputs (a hard
-`CLAUDE.md` requirement).
+shared by every config, so all compared configs use byte-identical inputs.
 
 Per-worker memory: under TP the r8 selector mirror is `1/TP` the single-GPU size
 (TP=2 -> ~1 GiB/worker at 6000 blocks) and the split model frees GPU memory, so
 the `num_gpu_blocks_override` cap (which bounds the eigh build transient, the
-single-GPU OOM cause) is relaxed relative to `scratch_r8g/run_r8.py`.
+single-GPU OOM cause) can be larger than in the single-GPU tests.
 
 ## Running it
 
 ```bash
-# TP=2 on THIS node (h200x4-04), GPUs 2,3 (sibling agents use 0,1):
+# TP=2 on the current node, using the script's default GPUs 2,3:
 tests/distributed/run_tp.sh 2
 
-# TP=4 on h200x4-02 (idle, Lustre-shared repo; reached via ssh h200x4-02-ib):
+# TP=4 using the configured remote host (h200x4-02-ib):
 tests/distributed/run_tp.sh 4
 
 # both:
 tests/distributed/run_tp.sh all
 ```
 
-`run_tp.sh` sets the canonical NGC-container env (from
-`scratch_dram_repro/run_eq.sh`) + `$KVCOMP_ROOT/src` on `PYTHONPATH`, exports
+`run_tp.sh` sets the NGC-container environment, adds `$KVCOMP_ROOT/src` to
+`PYTHONPATH`, exports
 `LOCKS_TP`, and invokes pytest inside the container. TP=4 is dispatched to
 h200x4-02 over `ssh h200x4-02-ib` (it verifies that node's `/tmp/kvcomp_vllm24`
 stack is bootstrapped first, and refuses to fall back to any other node).
 
-**Scope note (2026-07-05):** only TP=2 and TP=4 are validated. TP=8 is out of
-scope (4 GPUs/node; TP=8 would require multi-node TP). `h200x8-03` is not used.
+**Supported configurations:** only TP=2 and TP=4 are validated. TP=8 is out of
+scope (4 GPUs/node; TP=8 would require multi-node TP).
 
 ### Tunables (env, optional)
 

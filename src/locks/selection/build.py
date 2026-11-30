@@ -37,7 +37,7 @@ from .. import arch as _arch
 # ``torch.linalg.eigh`` on the batched page-grams routes to cusolver           #
 # ``syevBatched``, which FAILS (CUSOLVER_STATUS_INTERNAL_ERROR) at >= 65536    #
 # grams -- i.e. bs16 @ 16K, bs1 @ 131K, bs4 @ 64K -- a correctness blocker for #
-# long-ctx / high-batch (measured: scratch_audit/build_probe.py).  The page is #
+# long contexts and larger batches.  The page is #
 # 16 tokens, so every gram is a symmetric 16x16.  This one-warp-per-gram        #
 # cyclic-Jacobi solver has NO batch-size ceiling and removes the ~33 ms         #
 # cusolver overhead.  Eigenvalues are sorted ASCENDING in torch to match the    #
@@ -57,8 +57,7 @@ _JAC_SRC = r"""
 #define JN 16              // page = 16 -> symmetric 16x16 gram
 #define JPAD 17            // smem row pad -> conflict-free
 
-// TWO kernels, dispatched by gram count M (measured, interleaved A/B under
-// contention, scratch_deepopt3/jacobi_ab.py):
+// Two kernels are selected by the number of Gram matrices M:
 //   * PARALLEL-ORDER (round-robin) Jacobi -- 15 rounds of 8 DISJOINT pairs
 //     per sweep, all 8 two-sided rotations applied concurrently (they commute
 //     exactly).  ~7x less serial depth for ~+14% work (JAC_SWEEPS 16 vs 14

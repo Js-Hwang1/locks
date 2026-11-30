@@ -143,19 +143,9 @@ QUAD_RANK = max(QUAD_RP, QUAD_R8_RANK)
 _QUAD_CACHE: dict = {}     # (layer_key, sink_block) -> {n_built, mu, Vk, c}
 _QUAD_ANNOUNCED = False
 
-# PRODUCTION CLSE SIGNAL (clsen = CLSE + nrm; project-clse-signal). The HEADLINE
-# AMASS reasoning signal: quad drops the per-key coords c and MISSES peaky
-# single-key page mass (AIME@5% -22.5); CLSE keeps a rank-r' int4 per-key coord
-# block + a residual-energy scalar and scores pages with the r'-projected
-# logsumexp + isotropic residual, recovering that mass (AIME@5% -5.0). We REUSE
-# the SIGNAL agent's VALIDATED reference verbatim (scratch_signal/amass_snap:
-# QuadState + quad_build_refresh(coords="lse") + clse_score(combine="nrm"), gate
-# scratch_signal/test_clse.py == torch_ref) so the score is byte-identical to
-# the validated CLSE. The amass clse_score writes st.score_h = per-head CLSE
-# S[g,p]; we copy that into the backend's per-head st.masses and let the SAME
-# nrm _combine_broadcast + abs top-b + sparse decode run as the exact-LSE anchor
-# => CLSE(+nrm) is directly subtractable from the exact-LSE(+nrm) ceiling.
-# Production config: rank r'=2, V int4, coords int4 token-grain, combine nrm.
+# CLSE retains per-key low-rank coordinates and a residual-energy term.
+# Its per-head page scores pass through the same GQA combine, top-b
+# selection, and sparse attention as the exact-LSE reference.
 CLSE_V_BITS = int(_env("KVCOMP_DYN_CLSE_V_BITS", default="4"))
 CLSE_C_BITS = int(_env("KVCOMP_DYN_CLSE_C_BITS", default="4"))
 CLSE_C_GRAIN = _env("KVCOMP_DYN_CLSE_C_GRAIN", default="token")
@@ -166,7 +156,7 @@ _CLSE_ANNOUNCED = False
 
 def _clse_import():
     """Lazily import the VALIDATED amass_snap CLSE reference (QuadState +
-    quad_build_refresh + clse_score). Path from $KVCOMP_ROOT/scratch_signal."""
+    quad_build_refresh + clse_score)."""
     global _CLSE_MOD
     if _CLSE_MOD is not None:
         return _CLSE_MOD
@@ -905,8 +895,7 @@ def _combine_broadcast(st: BatchedDecodeState, n_req: int,
                    score(p) = sum_g exp( S_g(p) - max_{p'<n_sel_hi} S_g(p') )
                  each head's per-page mass normalized by its own page-max,
                  exp, summed over the group (per-head max over [0, n_sel_hi):
-                 sinks + selectable, recency window excluded), matching
-                 scratch_signal/ladder.py `nrmclse`.
+                 sinks + selectable, recency window excluded).
       "groupmax" hard max_g S_g(p) (reference; starves 3/4 heads).
     """
     m = st.masses[:n_req]                                 # (R,n_kv,G,MP)
@@ -1524,7 +1513,7 @@ def _select_pages_batched_screen(q, kv_cache, block_table, seq_lens, st,
         G=G, G_PAD=G_PAD, PAGE=page, D=d, PT=PT, ALL=(kbits == 16),
         num_warps=2)
     if kbits == 4:                               # int4 rescore of shortlist
-        # hand-CUDA path first (one warp per page; HANDOFF_V2 §3 item 5):
+        # hand-CUDA path first (one warp per page):
         # the Triton kernel is issue-rate-bound at ~480 page-visits/us;
         # the CUDA mapping reaches the byte roofline. Triton fallback when
         # the extension is off (KVCOMP_DYN_I4CUDA=0) or failed to build.
@@ -1579,7 +1568,7 @@ def _select_pages_batched_screen(q, kv_cache, block_table, seq_lens, st,
 # p: mass <= ub <= U_out < tau, and tau-ties provably live in the            #
 # shortlist. The box-envelope bound this replaced was MEASURED 16-31 nats    #
 # loose on real keys (never fires); the int4 interval is 1.15-2.4 nats and   #
-# fires at 0.3-0.9/head (set / coverage) — CERT_BOUNDS_RESEARCH.md §6-7.     #
+# fires at 0.3-0.9/head (set / coverage).     #
 # Also emits st.covlb: a SOUND per-head coverage lower bound                  #
 #   cov_g = sigma( LSE(exact kept ∪ always) − LSE(exact rescored-not-kept    #
 #   ∪ excluded-bounds) ) — the coverage certificate (fires 0.61-0.80/head    #
@@ -1626,7 +1615,7 @@ def _select_pages_batched_cert(q, kv_cache, block_table, seq_lens, st,
     # (+ -inf mass seed). Replaces the box envelope screen: measured on
     # real Qwen3-4B keys the box bound is 16-31 nats loose (certificate
     # NEVER fires) while the int4 interval is 1.15-2.4 nats; rotation was
-    # measured a no-op — see ours_doc/CERT_BOUNDS_RESEARCH.md §6/§7.
+    # measured to have no effect in this setting.
     _i4scan_bound_kernel_b[(n_req, n_kv, triton.cdiv(MP, PT))](
         q, meta.env, meta.kq, block_table, st.n_pages, st.n_sel_hi,
         seq_lens, st.ub, st.masses, scale, n_sink_pages,

@@ -6,7 +6,7 @@ optional ``LOCKS_CONFIG`` (a JSON/YAML file path or an inline JSON string), and
 threaded explicitly to every component. Kernels receive plain scalars/constexprs
 derived from this object and NEVER read the environment themselves.
 
-Two build targets, one algorithm core (see ours_doc/LOCKS_DESIGN.md):
+Variants share the same algorithm core:
 
   * ``fast``   — K+V resident; decode-time page selection + sparse attention.
   * ``mem-v``  — V offloaded to a DRAM tier (default; the memory play).
@@ -26,8 +26,7 @@ Table = Literal["kv-union", "q-head", "kv-shared"]
 @dataclasses.dataclass(frozen=True)
 class LocksConfig:
     # ---- variant --------------------------------------------------------- #
-    # Default flipped mem-v -> fast 2026-07-21 (R2): the flagship arm is the
-    # sane default when a config names no variant; mem is opt-in.
+    # Resident KV is the default; offloading is enabled explicitly.
     variant: Variant = "fast"
 
     # ---- Stage A: decode-time page selection ----------------------------- #
@@ -57,7 +56,7 @@ class LocksConfig:
     r8_rank: int = 8
     # ---- selection summary: rki4, the ONLY score ------------------------- #
     # The packed rank-8 int-4 page-projection summary scored by the S4
-    # register-pipelined hand-CUDA kernel (ours_doc/RKI4_KERNELS.md): int4
+    # register-pipelined CUDA kernel: int4
     # COLUMN-major basis V (per-column bf16 scales) + int8 coeffs C (per-token
     # bf16 scales) + int8 mu -> exact per-head page-LSE estimate, streamed at
     # 5d + 10*page + 18 B per (page, kv-head): ~820 B at (d=128, page 16) =
@@ -71,9 +70,6 @@ class LocksConfig:
     # kv head (the fused nrm+topb selector's bound; validate_geometry enforces
     # it at wiring time -- G and n_kv are runtime parameters).
     #
-    # The quad / clse / r8 score modes and the `score` selector field were
-    # DELETED 2026-07-22 (user directive: one maintained mainline, no dead code
-    # behind flags).  There is nothing to choose between.
     # GQA combine over the group's per-head page scores S[g]:
     #   "nrm" (DEFAULT) = per-head-normalized mass sum, sum_g exp(S[g] -
     #     max_page S[g]).  The confirmed win (+5.8pt AIME, LongBench-safe):
@@ -110,8 +106,8 @@ class LocksConfig:
     # (no memory saving). mem variants only.
     mem_k_only: bool = True
 
-    # SUMMARY-ONLY ENGINE CACHE (P5 / spec patch v2, LOCKS_KERNEL_REDESIGN.md
-    # 3.6): make K truly leave VRAM.  The engine block pool is re-keyed to
+    # Summary-only engine cache:
+    # The engine block pool is re-keyed to
     # head_size = REC_HS so a page holds exactly ``n_kv`` x 384 B summary
     # RECORDS (not K); QuadState.rec ALIASES that engine buffer (the separate
     # (L,NB,384) arena disappears); the decode already reads K/V from the tier

@@ -1,20 +1,8 @@
-"""benchmarks/common/runner_common.py -- discoverable re-export of the
-authoritative runner config module.
+"""Re-export the shared benchmark runner configuration.
 
-The battle-tested implementation lives at vllm/integration/runner_common.py
-(configure_env, leaf_dir, make_llm, ... -- the single method->plugin/env
-mapping every runner calls). It is NOT moved here: ~40 sweep scripts and a
-function-level circular import (runner_common <-> run_longbench_vllm.ensure_
-plugin) reference the old path, and a physical move must be validated on-GPU.
-
-This shim makes the config reachable from the clean benchmarks/ tree:
-
-    from benchmarks.common import runner_common as rc   # same object
-
-so new code can discover it here while the impl stays put. When the parent
-does the physical relocation (on a node where the circular import can be
-tested), swap this file's body for the real module and leave a shim at the
-old path instead.
+The implementation remains in ``vllm/integration/runner_common.py`` so existing
+runner imports continue to resolve to the same module. This wrapper also
+exposes it through ``from benchmarks.common import runner_common``.
 """
 import os
 import sys

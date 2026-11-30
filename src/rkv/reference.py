@@ -3,7 +3,7 @@
 Faithful reimplementation of R1KV.update_kv + cal_similarity +
 compute_attention_scores (rkv/compression/r1_kv.py, rkv/utils.py in the official
 repo). Validated BITWISE against the official code in test_parity.py (the official
-code is run from scratch_rkv_ref/, never copied here). See ours_doc/RKV_SPEC.md.
+code is run from scratch_rkv_ref/, never copied here).
 """
 from __future__ import annotations
 

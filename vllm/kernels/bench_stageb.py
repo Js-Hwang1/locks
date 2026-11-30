@@ -1,4 +1,4 @@
-"""Per-kernel breakdown bench for the Stage-B optimization pass (HANDOFF_V2 §3).
+"""Per-kernel timing breakdown for Stage-B sparse attention.
 
 Times every launch of the batched decode pipeline SEPARATELY (CUDA-graph
 replay of each single kernel = steady-state cost without eager launch

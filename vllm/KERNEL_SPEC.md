@@ -1,13 +1,8 @@
 # DynRescore — vLLM Kernel & System Architecture Spec (K1–K6)
 
-Status: design spec, 2026-07-02. Target: the INSTALLED vLLM 0.11.0 at
-`/tmp/kvcomp_vllm/vllm/` (all `vllm/...` file:line citations below are against
-that tree; `OPT/...` cites this repo). GPU: H200 NVL (SM90 → FA3 is the
-default FA version, `vllm/attention/utils/fa_utils.py:36-37`). flashinfer is
-NOT installed in the stack (no package dir, no dist-info; the FlashInfer
-backend module `vllm/v1/attention/backends/flashinfer.py:11-16` imports it
-unconditionally and would `ModuleNotFoundError`; vLLM only auto-prefers it on
-Blackwell, `vllm/platforms/cuda.py:338-349`).
+Design target: vLLM 0.11.0 on H200 NVL (SM90). Upstream file and line
+references below refer to that vLLM version. This document describes the
+legacy DynRescore integration in ``vllm/integration/``.
 
 Serving contract being productionized (v0 semantics, measured LB-v1 Δ=−0.29
 @cr0.95 through vLLM, RULER 92.4/91.2/88.4 @10/5/1%):
@@ -18,12 +13,12 @@ Serving contract being productionized (v0 semantics, measured LB-v1 Δ=−0.29
   sparse attention over [sinks | selected | recent window];
 - optional runtime exactness certificate `s_(b) >= max unscanned bound + log B`
   with adaptive shortlist growth;
-- v0 reference implementation: `OPT/vllm/integration/dynkv_plugin.py` (dense
+- v0 reference implementation: `vllm/integration/dynkv_plugin.py` (dense
   forward runs first, output overwritten in place, lines 98-156); requires
   `enforce_eager=True` + `max_num_seqs=1`. Both restrictions are removed by
   this spec (K4).
 
-Performance envelope (measured, `OPT/vllm/test_kernels.py`, T=51,200, Qwen3-4B
+Performance envelope (measured, `vllm/test_kernels.py`, T=51,200, Qwen3-4B
 shapes H=32/KV=8/d=128/B=32): current Triton pipeline 544/306/119 µs/layer at
 10/5/1% budgets vs 79 µs dense FA decode. Known flaw: per-QUERY-head programs
 re-read each KV head's pages G=4×. Traffic roofline at 10% budget, mult=4:
@@ -44,7 +39,7 @@ buffers.
 
 - Measure: per-(layer, kv-head, query-head) overlap of the competitive
   selected-page set between consecutive decode steps. Infra EXISTS:
-  `KVCOMP_DYN_CHURN_LOG` in `OPT/vllm/integration/dynkv_plugin.py:41-85`.
+  `KVCOMP_DYN_CHURN_LOG` in `vllm/integration/dynkv_plugin.py:41-85`.
   Additionally log the *stage-1 shortlist* hit-rate over next-step winners
   (prefetch precision) — small plugin extension.
 - Design impact:
@@ -239,7 +234,7 @@ G=4, d=128, bf16. Dense KV = 4 KB/token/layer (144 KB/token total; 7.0 GB at
 512 B/token/layer + per-(page,kv,channel) fp16 scale/zp 128 B/token/layer =
 768 B/token/layer = 18.75% of dense KV (≈5.3× reduction when only selection
 state + hot pages are resident, matching the "~5-6× HBM-resident" estimate in
-`OPT/vllm/integration/dynkv_backend.py`).
+`vllm/integration/dynkv_backend.py`).
 
 ---
 
@@ -328,7 +323,6 @@ page stays in the window until it fills; assert this invariant in tests.)
 - Cost bound (TTFT parity claim): finalize reads each key page once =
   105 MB/layer at 50K → ~3.8 GB total, ~2 ms one-off during prefill on H200.
   Measure in K6; claim parity within noise.
-- Effort: 3–5 days including parity tests (env/int4 vs fp32 reference).
 
 ---
 
@@ -387,7 +381,7 @@ Stages (each fixed-shape, capturable):
 
 1. `envelope_screen` — grid `(T_dec, KV, cdiv(n_pages_max, TILE))`:
    loads `env[bt[p]]` once, emits per-QUERY-head upper bounds
-   `ub(h,p) = Σ_c max(q_c·lo_c, q_c·hi_c)` (`OPT/vllm/kernels/sparse_attn.py:
+   `ub(h,p) = Σ_c max(q_c·lo_c, q_c·hi_c)` (`vllm/kernels/sparse_attn.py:
    28-54` logic, extended with the G dimension and paged addressing
    `env[block_table[r,p]]`), writes `(T_dec, H, n_pages_max)` fp32, −inf pads
    for p ∉ [n_sink, seq_pages − win). Also emits per-head
@@ -429,8 +423,8 @@ split comes from the builder (K4). Everything it needs is already in
 ### Reuse vs write
 
 - REUSE: `block_score_envelope` / `block_rescore_exact` math and their fp32
-  references (`OPT/vllm/kernels/sparse_attn.py:27-116`,
-  `OPT/vllm/test_kernels.py` harness); torch.topk for both top-k steps.
+  references (`vllm/kernels/sparse_attn.py:27-116`,
+  `vllm/test_kernels.py` harness); torch.topk for both top-k steps.
 - WRITE: G-tiling, paged addressing, int4 dequant path, batch dim,
   table_build+certificate kernel, predicated second wave. This is a rewrite
   of the two kernels' shells around reused inner math.
@@ -452,8 +446,7 @@ split comes from the builder (K4). Everything it needs is already in
   VRAM cost of persistent buffers is O(max_num_seqs·KV·U_MAX) int32 —
   negligible (<20 MB at 128K/10%/seqs=16).
 
-### Effort: 1–1.5 weeks (kernels 4–5 d, certificate + parity vs
-`dynkv_plugin` reference on live prompts 2–3 d).
+
 
 ---
 
@@ -463,7 +456,7 @@ split comes from the builder (K4). Everything it needs is already in
 
 | option | verdict |
 |---|---|
-| (A) Extend our `sparse_paged_decode` (Triton) | RECOMMENDED. We control per-(kv-head) tables + per-head bitmasks + paged addressing + sinks/window fusion; inner online-softmax already written and tested (`OPT/vllm/kernels/sparse_attn.py:122-216`); the /4 fix + tl.dot G-tile is exactly the K2 structure. |
+| (A) Extend our `sparse_paged_decode` (Triton) | RECOMMENDED. We control per-(kv-head) tables + per-head bitmasks + paged addressing + sinks/window fusion; inner online-softmax already written and tested (`vllm/kernels/sparse_attn.py:122-216`); the /4 fix + tl.dot G-tile is exactly the K2 structure. |
 | (B) vendored FA2 `sparse_attn_varlen_func` (per-head tables!) | NO for serving: contiguous K/V only (`flash_attn_interface.py:555-557`), no block_table/paged, FA2-only (`_vllm_fa2_C.varlen_fwd_sparse`, :591), unused by all of vLLM (zero call sites). Gathering winner pages into a contiguous buffer per step costs the same bytes as attention itself — doubles traffic. KEEP as a cross-check oracle in tests (feed it gathered pages, compare outputs). |
 | (C) FlashInfer sparse wrappers | package absent; paged APIs are per-request CSR with no head dim (`flashinfer.py:327-350,1163-1181`). NO. |
 | (D) FA3 `flash_attn_varlen_func` with a pruned per-request block_table (Quest-style union across ALL heads) | works TODAY with zero kernel work (block_table is just physical page ids; pass subset + adjusted seqused_k) but collapses to request-level sparsity: union across 8 kv-heads × 4 q-heads ≈ dense at 10%. Useful as a FAST BASELINE line ("request-level tables") in the paper, not as the method. |
@@ -505,7 +498,7 @@ Implement as a flag AFTER the plain version is at target; skip if D4 lands on
 int4 rescore (expected).
 
 Remainder-(Z,U) slot: kernel support exists (`sparse_attn.py:185-194`) but the
-correction was REFUTED on cwe (95→83.6, `OPT/vllm/integration/
+correction was REFUTED on cwe (95→83.6, `vllm/integration/
 dynkv_backend.py`); keep the flag, default OFF, do not spec effort for it.
 
 ### Integration point
@@ -525,14 +518,12 @@ recovery.
   FA path (they're cheap anyway).
 - Numerics parity gate: outputs vs `sparse_paged_decode_ref` on random data
   AND end-task LB-v1 within ±0.1 of the v0 plugin at cr0.95 (same records) —
-  regression gate before any latency claims (repo rule 1-3, `OPT/CLAUDE.md`).
+  regression check before latency comparisons.
 - GQA packed layout: q rows for a request are contiguous in
   `(T_dec, H, d)`; loading a (G, d) tile is strided — pre-permute q to
   `(T_dec, KV, G, d)` in one cheap kernel if profiling shows bad L2 behavior.
 
-### Effort: 1–1.5 weeks (kernel 4–5 d incl. split-K merge; parity + fallback
-plumbing 3–4 d). Combined K2+K3 target: ≤ 40 µs/layer @10%/51K (roofline 16;
-dense 79) → sparse TPOT < dense TPOT at T ≳ 8–16K, memory win at all T.
+
 
 ---
 
@@ -606,7 +597,7 @@ Declare unsupported; runner will keep those batches on PIECEWISE.
 ### Risks
 
 - The plugin must keep patching in the ENGINE CORE process (plugin loads
-  everywhere — already solved, "ACTIVE" gate in `OPT/CLAUDE.md`).
+  in each worker; verify the activation logs).
 - FULL-graph capture memory: graphs captured per size bucket
   (`gpu_model_runner.py:3442-3466`) replicate our launch params, not buffers
   (persistent) — fine; but verify capture at max_num_seqs with 128K-sized
@@ -616,8 +607,7 @@ Declare unsupported; runner will keep those batches on PIECEWISE.
   (`flash_attn.py:636-702`) — cascade only triggers on ≥8-request common
   prefixes; delegate cascade batches wholesale to parent (dense) and log.
 
-### Effort: GATE 1: 1–2 weeks (backend + builder + batching + LB regression
-gate). GATE 2: 3–5 days. Total with K2/K3 in place: ~2–3 weeks.
+
 
 ---
 
@@ -693,8 +683,7 @@ bf16-K-resident (drops resident savings to ~2.3×) or accepts int4-logit
 attention (quality run needed). This trade is Phase-2's main open risk —
 declare it in the paper as measured, not assumed.
 
-### Effort: 2–4 weeks (allocator+streams 1 wk; kernels+indirection 3–4 d;
-correctness under eviction/battering 1 wk; tuning 1 wk). Build LAST.
+
 
 ---
 
@@ -702,7 +691,7 @@ correctness under eviction/battering 1 wk; tuning 1 wk). Build LAST.
 
 Same-engine discipline: every number vs dense FA on the SAME engine build,
 `KVCOMP_DYN_DISABLE=1` for the reference line (`dynkv_plugin.py:90-91`), same
-prompts via `kvcomp.prompting` (repo rule, `OPT/CLAUDE.md`).
+prompts via `kvcomp.prompting`.
 
 - TTFT / TPOT (ground truth): streaming client against the offline engine
   (AsyncLLM) recording first-token wall time and inter-token gaps; grid:
@@ -727,37 +716,10 @@ prompts via `kvcomp.prompting` (repo rule, `OPT/CLAUDE.md`).
   request-level pruned block_table (Quest-style) as the "request-level
   tables" line, (c) envelope-only selection (skip stage-2) as the
   Quest-quality line — all reuse K2/K3 with flags; Twilight head-to-head runs
-  in its own harness per GONOGO queue.
-- Integration: extend `OPT/vllm/integration/run_longbench_vllm.py` result
+  using its own evaluation harness.
+- Integration: extend `vllm/integration/run_longbench_vllm.py` result
   layout (`results/<model>-vllm/<tag>/...`) with a `latency/` sibling;
   keep manifest.json recording engine config + plugin env + git rev.
 
-Effort: 3–5 days, parallel with K4 GATE 1.
 
 ---
-
-## 8. Build order, effort, and gates
-
-| # | item | effort | gate to pass |
-|---|---|---|---|
-| B0 | D1–D3 measurements via v0 plugin (churn, union size, cert-m, block_size=32 parity) | 2–3 d, mostly GPU-idle-time | numbers in hand; D2/D3 frozen |
-| B1 | K1 finalize kernel + side tensors + parity tests | 3–5 d | env/int4 match fp32 ref; TTFT delta < 5 ms @50K |
-| B2 | K2 selection pipeline (KV-head-grouped, batched, no-sync, cert) | 1–1.5 wk | selected sets ≡ v0 plugin sets on live prompts; ≤ 25 µs/layer @10%/51K for stages 1–2 |
-| B3 | K3 sparse decode (G-tile, paged, bitmask, split-K) | 1–1.5 wk | output parity vs ref + LB-v1 within ±0.1 of v0 @cr0.95; K2+K3 ≤ 40 µs/layer |
-| B4 | K4 GATE 1: DynKV backend, batch>1, PIECEWISE, kill dense-overwrite | 1–2 wk | LB-v1 regression gate; TPOT < dense @32K bs=1 and bs=8; no enforce_eager |
-| B5 | K6 harness (with B4) | 3–5 d | full latency/VRAM table for the paper |
-| B6 | K4 GATE 2: FULL_AND_PIECEWISE uniform-decode capture | 3–5 d | TPOT delta vs PIECEWISE quantified |
-| B7 | K5 DRAM tier + PCIe accounting | 2–4 wk | lossless quality preserved under eviction; per-step PCIe bytes reported; resident-KV ≥ 4× reduction end-to-end |
-
-Critical path to the paper's TPOT+memory claims: B0→B1→B2→B3→B4(+B5)
-≈ 5–7 weeks. B6/B7 are additive claims (capture polish; DRAM tier) and can
-land during writing.
-
-Global risks (beyond per-K): (1) vLLM version drift — everything binds to
-0.11.0 file:line above; pin the container stack, re-audit on any bump.
-(2) Two sparse-selection serving efforts are converging publicly (Twilight,
-vLLM RFC #33980) — B0's churn measurement and B4's honest same-engine latency
-are the two artifacts that must exist before a preprint. (3) The certificate
-is the paper's novelty anchor: K2's cert must be DETERMINISTIC (envelope
-admissibility + int4 ε-radius), never sampled — review any kernel change
-against that claim ("exact top-b SELECTION", never "exact attention").

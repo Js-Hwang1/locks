@@ -84,7 +84,7 @@ if _FMERGE and not _ORDER2:
 # boundary, so bytes and math are untouched -- and triggers its dependents
 # right after, so the successor's launch/ramp overlaps the predecessor's
 # body/drain instead of serializing behind it.  The CUDA score/select
-# kernels have been PDL-armed since the chain campaigns (LOCKS_PDL=1); this
+# kernels support programmatic dependent launch (LOCKS_PDL=1); this
 # closes the remaining un-armed boundaries (select->split, split->merge).
 # Requires the K8 schedule (the SIDE fork's event-record nodes otherwise sit
 # between select and split in the capture and break the programmatic edge).
@@ -128,7 +128,7 @@ _FA1 = os.environ.get("LOCKS_MEM_FA1", "0") == "1"
 # per-layer/piecewise capture keeps the per-layer join (suite default).
 _FA1_DEEP = os.environ.get("LOCKS_MEM_FA1_DEEP", "0") == "1"
 # FA1-v3: {blk,gen} tag acceptance (int64 flags, per-layer landing sized to
-# the R1 budget) -- the fetch skips landed+unchanged bytes, so per-step
+# the attended-page budget) -- the fetch skips landed+unchanged bytes, so per-step
 # traffic drops to the true churn.  Split predicate: fl == (gen[blk]<<32|blk)
 # (a stale or missing tag falls back to the racy pinned read, I2).
 _FA1_V3 = os.environ.get("LOCKS_MEM_FA1_V3", "0") == "1"
@@ -660,7 +660,7 @@ def mem_dynamic_decode(q: torch.Tensor, kv_cache: Optional[torch.Tensor],
     if impl == "auto":
         # (The sm_120 "cuda at n_req >= 8" crossover was removed 2026-07-21
         # with the sm_120 lane; ptrsel is the sole auto route on every arch
-        # (the sm_90-proven path).  See ours_doc/REFUTED_ARMS_INDEX.md.)
+        # (the sm_90-proven path).)
         impl = "ptrsel"
     from .k5 import _K5_STATS, _K5_V7, _K8
     use_k8 = (_K8 and _K5_V7 and not _K5_STATS and n_req == 1

@@ -7,7 +7,7 @@ optional DRAM offload tier. Two build targets share one algorithm core:
 Public API:
   from locks import LocksConfig, register        # register() = vLLM plugin hook
 
-Architecture (ours_doc/LOCKS_DESIGN.md):
+Architecture:
   config.py     LocksConfig — single source of truth (no scattered env vars)
   selection/    Stage A: decode-time page selection (SHARED by both variants)
   attention/    Stage B: sparse paged attention (V source injected as a seam)

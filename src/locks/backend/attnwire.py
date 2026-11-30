@@ -1,21 +1,8 @@
 """Architecture-generic discovery + patching of the fused-QKV attention path.
 
-WHY THIS FILE EXISTS (2026-07-22, user ruling "ALL of the OPTIMIZATIONS should
-be MODEL AGNOSTIC, it should WORK for ANY MODEL as a vLLM plugin")
-------------------------------------------------------------------------------
-The Q-separate-GEMM lanes (``LOCKS_QFIRST*``, ``LOCKS_QFIRST_CO``,
-``LOCKS_QFIRST_FIXC``, ``LOCKS_QKVGEMV``) and the NOROPE cos/sin publish used
-to be wired by CLASS-patching exactly one model class::
-
-    from vllm.model_executor.models.chatglm import GLMAttention
-    GLMAttention.forward = <lane forward>
-    layers = model.transformer.encoder.layers        # GLM-only walk
-
-On any non-GLM model that patch targets a class the model never instantiates,
-so the lane was SILENTLY INERT: no banner, no error, no effect.  Every
-efficiency number was GLM-4-9B-1M with the lanes ON; every accuracy number was
-Llama-3.1-8B with the lanes structurally OFF.  The two lanes had never measured
-the same configuration.
+Fused-QKV optimizations discover each model's attention modules at runtime
+rather than patching a particular model class. Unsupported layouts or query/key
+normalization are checked before the optimized path is enabled.
 
 WHAT THE LANE ACTUALLY NEEDS (universal in vLLM decoder models)
 --------------------------------------------------------------

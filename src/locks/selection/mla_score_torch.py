@@ -1,8 +1,7 @@
 """Torch reference for LOCKS page scoring on MLA models (DeepSeek V2-Lite/V3/V4).
 
-This is the *oracle* that the Triton kernel (`mla_score_triton.py`) is gated
-against. It is the scoring of `scratch_mla/mla_smoke.py::_r8_keep`, isolated and
-made parametric / G-agnostic. See `ours_doc/MLA_KERNEL_DESIGN.md`.
+This is the reference for ``mla_score_triton.py``. It supports different
+query-head counts and latent dimensions.
 
 Shapes (per decode step, one layer):
   q_c    : [H, D]         absorbed query in the latent space (q_nope @ W_UK[h])

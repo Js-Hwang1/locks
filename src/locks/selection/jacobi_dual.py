@@ -14,7 +14,7 @@ factorization reconstructs the SAME per-token page-LSE => same selection => same
 K3. This is why the swap is gated on RECONSTRUCTION-EQUIVALENCE (page-LSE within
 the int4/int8 quant floor; recall/mass identical to <=1e-4 on the e28 oracle,
 Llama-3.1-8B real 16K keys) and NOT on bitwise int4 codes (which flip ~49% on
-the harmless sign/rotation ambiguity). ``ours_doc/TTFT_16K_KERNEL.md``.
+the harmless sign/rotation ambiguity).
 
 8 Jacobi sweeps suffice (recon_rel 8.4e-6, top-8-projector maxabs 4.1e-5 vs
 cusolver). NOT graph-safe (runs on page-finalize off the hot path), like the

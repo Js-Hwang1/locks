@@ -22,14 +22,6 @@ invariants:
      inverses -- at most one slot per page, one page per slot. (The staging
      free-set half of I3 lives in staging.py.)
 
-SCAFFOLD STATUS. The persistent buffers + invariant asserts are real. The
-per-step map/gather update is a CORRECT torch reference (host-synchronizing, not
-graph-safe) marked TODO to port to the graph-safe Triton/CUDA kernels that
-already exist in ``vllm/kernels/dram_tier.py`` (``_vt_miss_diff_kernel`` /
-``_select_victims_kernel`` / ``_p2_gather_kernel``). Because the mem-v Stage-B
-tiered V-load is the documented FOLLOW-UP, ``gather`` is not yet called on the
-hot path; it is provided complete so the follow-up wires decode without
-re-architecting. See tier/README.md.
 """
 from __future__ import annotations
 

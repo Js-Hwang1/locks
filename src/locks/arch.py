@@ -1,8 +1,7 @@
 """CUDA architecture dispatch for the LOCKS hand-CUDA kernels.
 
-The kernels were written and tuned for Hopper (sm_90a).  An instruction audit
-(scratch_sm120/) established that NONE of them use a Hopper-exclusive
-instruction: there is no ``wgmma``, no ``cp.async.bulk``/TMA and no cluster
+The kernels target Hopper (sm_90a) and use no Hopper-exclusive instructions:
+there is no ``wgmma``, no ``cp.async.bulk``/TMA and no cluster
 primitive anywhere in the CUDA sources.  The only architecture-sensitive PTX is
 
   * ``mma.sync.aligned.m16n8k16`` (bf16/f16) and ``.m16n8k32`` (s8)  -- both are

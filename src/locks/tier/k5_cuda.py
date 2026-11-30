@@ -414,8 +414,8 @@ void fa1_step_v32(torch::Tensor tab, torch::Tensor cnt, torch::Tensor bt,
 //   flags[slot] == want  ->  SKIP (bytes already landed and unchanged;
 //                            gen bumps on rewrite auto-invalidate)
 //   else copy pinned V(+K) -> landing, __threadfence, publish want.
-// Per-layer landings sized LCAP3 == the R1 budget (128): the buffer IS the
-// attended set -- no admission/eviction, size-exact (user R2 ruling).
+// Per-layer landings sized LCAP3 == the attended-page budget (128): the buffer IS the
+// attended set -- no admission/eviction, sized to the attended set.
 // Non-pool_valid pages (fresh staged) are neither copied nor tagged: the
 // split's staged path serves them.  Racy by design: a consumer that reads
 // a stale flag falls back to the pinned bytes (equal by I2).
@@ -524,7 +524,7 @@ void k5_headv(torch::Tensor elist, torch::Tensor ecnt,
 // main stream (graphprof nsys_gt_tg) for O(1) real work at bs=1 decode (the
 // single rewritten tail page): grid (L, n_req) single-warp programs, each
 // re-deriving p0/p1 and looping pages.  Here: ONE CTA per request, one
-// thread per (l, kv) row (L*NKV = 160 at the flagship), identical stores.
+// thread per (l, kv) row (L*NKV = 160 at the configuration), identical stores.
 // Semantics VERBATIM (valid=0 always; p2s -1 iff slot != -1 i.e. resident
 // OR pending; s2p -1 iff slot >= 0; gen +1 once per (req, page) by thread
 // 0).  Pure int stores -- state effects identical by construction; the
@@ -581,7 +581,7 @@ void inv_written(torch::Tensor bt, torch::Tensor sl, torch::Tensor qsl,
 // scatter K+V to the paged cache at slot_mapping[0].  V is a raw byte
 // copy; k dims >= 64 raw (== the deleted kernel's fp32 round-trip
 // identity).  slot < 0 honors vLLM's per-element no-write contract.
-// Graph-safe (fixed shapes; slot/sl read at replay).  d == 128 flagship.
+// Graph-safe (fixed shapes; slot/sl read at replay).  d == 128 configuration.
 __global__ void rope_and_cache_kernel(
     const __nv_bfloat16* __restrict__ key,
     const __nv_bfloat16* __restrict__ val,
@@ -649,7 +649,7 @@ void rope_and_cache(torch::Tensor key, torch::Tensor val, torch::Tensor kc,
 // window (select's outputs are not read here; the plain decode split
 // behind this kernel closes every remaining hazard by stream order).
 //
-// UNIFIED nt >= 1 (2026-07-22, ours_doc/BATCHED_CO_DESIGN 2.5).  grid.y = nt,
+// Supports nt >= 1.  grid.y = nt,
 // r = blockIdx.y, s = slot[r], key/val indexed by their own row strides.  The
 // ONE genuine single-row dependency was `pos = sl[0] - 1`, a DERIVED rope
 // position that is only valid for a decode row; it dissolves by READING

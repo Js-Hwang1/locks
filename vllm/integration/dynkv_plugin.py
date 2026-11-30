@@ -185,7 +185,7 @@ def register() -> None:
     # becomes csc[t] * (sum_r Cf_int[t,r] * (Vk_codes[:,r].q)) = one per-token
     # outer scale x an integer dot (tensor-core-eligible), mathematically the
     # same as rki4's c[t,r]*(vsc[r]*Vk_codes[:,r].q). Mirrors the validated
-    # scratch_gqa/svv_ablation.py svfold arm. Requires the rank-k path
+    # shared-value folding. Requires the rank-k path
     # (KVCOMP_DYN_R8>0); takes precedence over KVCOMP_DYN_R8_INT4V.
     r8_svfold = os.environ.get("KVCOMP_DYN_R8_SVFOLD") == "1"
     # Gaussian-MGF quadratic score: page mass ~ q.mu + (1/2P) sum_k sigma_k^2 (V_k.q)^2.

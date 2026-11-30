@@ -1,19 +1,10 @@
-"""KIVI-style KV-cache FAKE quantization -- the LOCKS KV-quant extended study.
+"""KIVI-style KV-cache quantization for the LOCKS accuracy study.
 
-METHOD CHOICE (user ruling 2026-07-26: exactly ONE method).  KIVI (ICML'24,
-Liu et al.): asymmetric uniform quantization, K per-CHANNEL (statistics over a
-group of tokens for each channel -- K outliers live in channels), V per-TOKEN
-(statistics over a group of channels for each token).  Chosen over TurboQuant
-(2025, rotation-based) because: (a) KIVI is the community-standard 2-bit KV
-scheme every KV paper compares against (already slotted as the quant axis in
-ours_doc/BASELINES_VLLM.md #16); (b) the algorithm is a closed-form 20-line
-torch transform -- reproducible here EXACTLY, with no calibration data, no
-rotation matrices, no reference-implementation drift to gate against; (c) it
-maps 1:1 onto the vLLM-0.24 paged layout (page = 16 tokens = the K channel
-group), whereas TurboQuant's online rotations have no seam in the 0.24 paged
-cache short of new decode kernels.  This is an ACCURACY study: fake-quant
-(quantize -> dequantize, cache stays bf16) is the correct instrument; no
-packed-int cache, no speed claim.
+KIVI-style asymmetric uniform quantization uses per-channel key statistics
+across token groups and per-token value statistics across channel groups.
+This module evaluates accuracy by quantizing and dequantizing values while
+keeping the cache in its floating-point storage format. It does not implement
+a packed integer cache or measure compression speedups.
 
 WHAT IT DOES.  Pages are fake-quantized exactly ONCE, when they FINALIZE --
 the same lifecycle point where the rki4 summary is built (`_rki4_write` is the
@@ -179,7 +170,7 @@ def check_compat(cfg) -> None:
             "LOCKS_KVQ requires LOCKS_TAIL_GRAPH=0: the tail graph replays "
             "_write_pre/_write_post inside a captured CUDA graph, bypassing "
             "the quant hook (arm contamination). Tail-graph off is bitwise-"
-            "inert on the summaries (ours_doc/TTFT_16K_KERNEL.md).")
+            "inert on the summaries.")
     if os.environ.get("LOCKS_PREFILL_OVERLAP", "0") == "1":
         raise RuntimeError(
             "LOCKS_KVQ requires LOCKS_PREFILL_OVERLAP=0: the side-stream "

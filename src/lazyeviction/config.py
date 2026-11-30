@@ -6,8 +6,7 @@ github.com/Halo-949/LazyEviction @051d663). Decode-time eviction: track a per-
 (query-head, token) recurrence statistic (Maximum Recurrence Interval, MRI); every
 ``window`` decode steps -- once the resident cache exceeds ``budget`` -- keep the
 ``budget`` tokens with the highest MRI-centric importance, always retaining the
-``window`` most recent. Prefill is untouched (dense). See ours_doc/
-LAZYEVICTION_VALIDITY_2026-07-23.md.
+``window`` most recent. Prefill is untouched (dense).
 
 PUBLISHED REASONING CONFIG (the exact source of the paper's numbers), from
 eval_qwen.sh + evaluation.py of the official repo. There is ONE decode code path

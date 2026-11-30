@@ -1,7 +1,7 @@
 """Stage B — sparse paged attention over the selected pages.
 
 Variant-agnostic: the decode kernel attends the pages chosen by Stage A and
-reads V through an injected V-SOURCE (§8.1 of LOCKS_DESIGN.md), so this module
+reads V through an injected V-SOURCE, so this module
 has ZERO knowledge of the DRAM tier:
 
   * fast  -> ResidentVSource: the engine V half.
